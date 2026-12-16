@@ -155,8 +155,51 @@ documents where they would attach.
 
 ## Citing
 
-If you use CrYAL, please cite both the software and the accompanying article.
-See [`CITATION.cff`](CITATION.cff).
+If you use CrYAL, please cite both the accompanying article and the software.
+
+**Article**
+
+Flores, R.; Campos Almazán, M. I.; Sánchez-Bojorge, N. A.; Landeros Martínez, L. L.;
+Palomares Báez, J. P.; Rodríguez Valdez, L. M. Bayesian Active Crystal Hopping:
+Machine-Learned Potentials and Surrogate-Guided Sampling for Crystal Structure
+Prediction of π-Extended Organic Molecules. *J. Chem. Theory Comput.* **2026**,
+DOI: [10.1021/acs.jctc.6c01715](https://doi.org/10.1021/acs.jctc.6c01715).
+
+**Software**
+
+Flores Mena, R. R. CrYAL: Crystal Structure Prediction via Active Learning,
+version 1.1.0; Zenodo, 2026. DOI:
+[10.5281/zenodo.23933527](https://doi.org/10.5281/zenodo.23933527).
+
+Version 1.1.0 is the version used in the article. To cite another release, use
+its own DOI; the concept DOI
+[10.5281/zenodo.21896732](https://doi.org/10.5281/zenodo.21896732) always
+resolves to the latest release.
+
+```bibtex
+@article{Flores2026BACH,
+  author  = {Flores, Raul and Campos Almaz{\'a}n, Mara Ibeth and
+             S{\'a}nchez-Bojorge, Nora Ayde{\'e} and
+             Landeros Mart{\'i}nez, Linda Lucila and
+             Palomares B{\'a}ez, Juan Pedro and
+             Rodr{\'i}guez Valdez, Luz Mar{\'i}a},
+  title   = {Bayesian Active Crystal Hopping: Machine-Learned Potentials
+             and Surrogate-Guided Sampling for Crystal Structure Prediction
+             of $\pi$-Extended Organic Molecules},
+  journal = {Journal of Chemical Theory and Computation},
+  year    = {2026},
+  doi     = {10.1021/acs.jctc.6c01715}
+}
+
+@software{FloresMena2026CrYAL,
+  author    = {Flores Mena, Ra{\'u}l Rodolfo},
+  title     = {{CrYAL}: Crystal Structure Prediction via Active Learning},
+  version   = {1.1.0},
+  publisher = {Zenodo},
+  year      = {2026},
+  doi       = {10.5281/zenodo.23933527}
+}
+```
 
 ## License
 
