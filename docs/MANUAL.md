@@ -841,6 +841,7 @@ so a parallel run records exactly what a serial one would.
 | `enabled` | boolean | `false` | distribute the relaxations |
 | `workers` | list of strings | `[]` | one per machine: `"user@host:slots"`, or `"user@host:slots:/path/to/python"` when the interpreter that can import cryal is not `python3`. `"local:N"` names this machine with N slots |
 | `local_slots` | integer | `1` | slots on this machine; `0` dispatches everything. Ignored when `workers` names `local` |
+| `local_gpus` | list of GPU numbers or UUIDs | `[]` | spread this machine's slots over these GPUs (below); empty: every slot on GPU 0 |
 | `remote_dir` | string | `"~/.cryal_work"` | per-run work directory on each worker |
 | `python` | string | `"python3"` | default interpreter on the workers |
 | `ssh_key` | string | `""` | private key, if not the default one |
@@ -856,6 +857,25 @@ engine reachable from a non-interactive session (`~/.bashrc` is not read, so
 `backend.lammps.command` may need an absolute path). Each worker is checked
 before the run; one that fails is dropped with the reason. The `ase` backend
 can use only one local slot.
+
+**Several GPUs in one machine.** Without `local_gpus`, every local slot's
+relaxation runs on GPU 0. With it, the local slots take the listed GPUs in
+turn and keep them: with `local_slots = 4` and `local_gpus = [0, 1]`, slots 1
+and 3 run on GPU 0 and slots 2 and 4 on GPU 1 — two relaxations per GPU.
+`local_slots` stays the total; when it is not a multiple of the number of GPUs
+some GPUs get one relaxation more, and the run says so. Each value is passed
+as `CUDA_VISIBLE_DEVICES` to the engine's process, so it is a number as
+`nvidia-smi` counts the GPUs, or a GPU UUID. If `CUDA_VISIBLE_DEVICES` is
+already set where `cryal` runs (some containers do this), each slot's value
+replaces it, so the numbers still count the machine's GPUs, not the ones that
+environment sees; the run warns about it. The run log lists which slot runs on
+which GPU.
+
+It needs an engine that starts every relaxation as a process of its own:
+`lammps_mace`, or a `[[level]]` chain whose levels all are. The in-process
+engines (`ase`, `uma`) and `nvalchemi` are refused. Remote workers are not
+affected; for a remote machine with several GPUs, declare each GPU as a worker
+of its own whose interpreter sets `CUDA_VISIBLE_DEVICES`.
 
 ---
 

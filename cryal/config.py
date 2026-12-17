@@ -281,6 +281,11 @@ class Config:
     # Slots on the server itself. Ignored when the list above names
     # `local` explicitly, which is the more specific statement.
     parallel_local_slots: int  = 1
+    # GPUs the local slots are spread over, in turn (slot 1 on the first, slot
+    # 2 on the second, ...), as CUDA_VISIBLE_DEVICES values: numbers as
+    # nvidia-smi counts them, or UUIDs. Empty: no choice, every slot on the
+    # device the engine picks (GPU 0).
+    parallel_local_gpus:  List[str] = field(default_factory=list)
     parallel_remote_dir:  str  = "~/.cryal_work"
     # The interpreter that can `import cryal` on a worker — on a machine set
     # up for MACE this is usually a virtual environment, not the PATH python3.
@@ -344,6 +349,22 @@ def _list_of(item, what):
             _fail(path, v, f"a list of {what}")
         return [item(f"{path}[{i}]", x) for i, x in enumerate(v)]
     return conv
+
+
+def _gpus(path, v):
+    """[parallel] local_gpus: GPU numbers or UUIDs, each once."""
+    if not isinstance(v, list) or not v:
+        _fail(path, v, "a list of GPUs, e.g. [0, 1] or [\"GPU-…\"]")
+    out = []
+    for i, x in enumerate(v):
+        if isinstance(x, bool) or not isinstance(x, (int, str)) or \
+                (isinstance(x, int) and x < 0) or (isinstance(x, str) and not x.strip()):
+            _fail(f"{path}[{i}]", x, "a GPU number (0, 1, ...) or a GPU UUID")
+        out.append(str(x).strip())
+    if len(set(out)) != len(out):
+        raise ValueError(f"{path}: each GPU once; to put more relaxations on a GPU, "
+                         "raise parallel.local_slots")
+    return out
 
 
 def _table(path, v):
@@ -681,6 +702,7 @@ _SCHEMA = {
         "enabled":              ("use_parallel", _bool),
         "workers":              ("parallel_workers", _LIST_STR),
         "local_slots":          ("parallel_local_slots", _int),
+        "local_gpus":           ("parallel_local_gpus", _gpus),
         "remote_dir":           ("parallel_remote_dir", _str),
         "python":               ("parallel_python", _str),
         "ssh_key":              ("parallel_ssh_key", _str),
@@ -903,6 +925,17 @@ def load_config(filepath: str = "cryal.toml") -> Config:
             raise ValueError(f'parallel.enabled: {what} its candidates in batches on '
                              'one GPU and does not run on [parallel] slots or workers; '
                              'set parallel.enabled = false')
+
+    if cfg.parallel_local_gpus:
+        if not cfg.use_parallel:
+            raise ValueError("parallel.local_gpus: spreads the local slots over GPUs, "
+                             "and parallel.enabled is false; enable it or remove the key")
+        from .backends import local_gpu_problem
+        why = local_gpu_problem(cfg)
+        if why:
+            raise ValueError(f"parallel.local_gpus: {why} — it needs an engine that "
+                             "starts each relaxation as a process of its own "
+                             '(engine = "lammps_mace")')
 
     # --- Validate required files ---
     if not os.path.exists(cfg.molecule_file):

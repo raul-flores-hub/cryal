@@ -47,6 +47,7 @@ import os
 import re
 import threading
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 
 import numpy as np
 from ase.io import read
@@ -153,6 +154,41 @@ def check_molecular_integrity(atoms, mol_size: int, ref_bonds, mode: str = "stre
 
 
 # ---------------------------------------------------------------------------
+# Which GPU a local slot's relaxations run on ([parallel] local_gpus)
+# ---------------------------------------------------------------------------
+
+_GPU = threading.local()
+
+
+@contextmanager
+def assigned_gpu(device):
+    """Run the relaxations started in this thread on `device` (None: no choice).
+
+    cryal.parallel wraps each local slot's evaluation in this. It is a thread
+    property, not a backend one, so it reaches every backend the evaluation
+    goes through, the levels of a [[level]] chain included.
+    """
+    before = getattr(_GPU, "device", None)
+    _GPU.device = None if device is None else str(device)
+    try:
+        yield
+    finally:
+        _GPU.device = before
+
+
+def gpu_env(env: dict) -> dict:
+    """`env` for a subprocess, pinned to this thread's GPU when it has one.
+
+    The value goes to CUDA_VISIBLE_DEVICES as written in [parallel]
+    local_gpus: a number as nvidia-smi counts them, or a GPU UUID.
+    """
+    device = getattr(_GPU, "device", None)
+    if device is not None:
+        env["CUDA_VISIBLE_DEVICES"] = device
+    return env
+
+
+# ---------------------------------------------------------------------------
 # Where each level of a multi-level relaxation works
 # ---------------------------------------------------------------------------
 
@@ -219,6 +255,13 @@ class EnergyBackend(ABC):
     #: evaluate(), as always. Only nvalchemi says yes: it relaxes a whole batch
     #: in one GPU process, which is where its speed comes from.
     batched: bool = False
+
+    #: Does this backend run each relaxation as a process of its own that a
+    #: GPU can be chosen for ([parallel] local_gpus, through gpu_env())?
+    #:
+    #: Only then can two local slots be put on two GPUs. An in-process engine
+    #: has picked its device when its model was loaded, for every slot at once.
+    honours_local_gpus: bool = False
 
     def __init__(self, cfg, logger=None):
         self.cfg = cfg

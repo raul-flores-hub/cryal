@@ -63,6 +63,22 @@ def is_batched(cfg) -> bool:
     return bool(check(cfg)) if check else bool(getattr(cls, "batched", False))
 
 
+def local_gpu_problem(cfg):
+    """Why [parallel] local_gpus cannot work with this backend, or None.
+
+    It needs every relaxation to be a process of its own, started with the
+    slot's GPU; for a [[level]] chain, every level.
+    """
+    cls = backend_class(getattr(cfg, "energy_backend", "lammps_mace"))
+    choosers = getattr(cls, "gpu_choosers", None)
+    if choosers:
+        _, cannot = choosers(cfg)
+        return (", ".join(cannot) + " cannot be put on a GPU per slot") if cannot else None
+    if getattr(cls, "honours_local_gpus", False):
+        return None
+    return f'backend.engine = "{cls.name}" cannot be put on a GPU per slot'
+
+
 def get_backend(cfg, logger=None) -> EnergyBackend:
     """Instantiate the backend named by cfg.energy_backend."""
     return backend_class(getattr(cfg, "energy_backend", "lammps_mace"))(cfg, logger)
@@ -77,4 +93,4 @@ from . import levels        # noqa: E402,F401
 
 __all__ = ["EnergyBackend", "get_reference_bonds", "check_molecular_integrity",
            "register", "available_backends", "backend_class", "get_backend",
-           "is_batched"]
+           "is_batched", "local_gpu_problem"]

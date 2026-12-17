@@ -38,7 +38,7 @@ import warnings
 from ase.io import read, write
 
 from . import register
-from .base import EnergyBackend
+from .base import EnergyBackend, gpu_env
 
 warnings.filterwarnings('ignore')
 
@@ -105,6 +105,9 @@ class LammpsMaceBackend(EnergyBackend):
     #: outside its own step directory, so concurrent calls cannot collide.
     thread_safe = True
 
+    #: The lmp process is started per relaxation, so it can be given a GPU.
+    honours_local_gpus = True
+
     @classmethod
     def validate_config(cls, cfg):
         if not os.path.exists(cfg.lammps_input):
@@ -152,7 +155,7 @@ class LammpsMaceBackend(EnergyBackend):
                     cmd, shell=True, cwd=step_dir,
                     stdout=out,
                     stderr=subprocess.STDOUT,
-                    env=_lammps_env(),
+                    env=gpu_env(_lammps_env()),
                     timeout=self.timeout
                 )
         except subprocess.TimeoutExpired:

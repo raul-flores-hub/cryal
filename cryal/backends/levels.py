@@ -107,6 +107,7 @@ class LevelledBackend(EnergyBackend):
         # safe level, and it is batched as soon as one level is.
         self.thread_safe = all(b.thread_safe for _, b in self.levels)
         self.batched = any(b.batched for _, b in self.levels)
+        self.honours_local_gpus = all(b.honours_local_gpus for _, b in self.levels)
         # The outer bound cryal.parallel puts on one remote candidate.
         self.timeout = sum(int(getattr(b, "timeout", 1800)) for _, b in self.levels)
         budgets = [(self._label(k, name), b.relaxation_budget())
@@ -169,6 +170,15 @@ class LevelledBackend(EnergyBackend):
     @classmethod
     def is_batched(cls, cfg) -> bool:
         return any(getattr(sub, "batched", False) for _, _, sub, _ in cls._each(cfg))
+
+    @classmethod
+    def gpu_choosers(cls, cfg):
+        """(levels that can, levels that cannot) be put on a GPU per slot."""
+        can, cannot = [], []
+        for k, name, sub, _ in cls._each(cfg):
+            (can if getattr(sub, "honours_local_gpus", False) else cannot).append(
+                f"level {k} ({name}, {sub.name})")
+        return can, cannot
 
     def relaxation_budget(self):
         return self._budget

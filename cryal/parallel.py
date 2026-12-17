@@ -86,6 +86,7 @@ from typing import Dict, List, Optional, Tuple
 from ase import Atoms
 
 from . import __version__
+from .backends.base import assigned_gpu
 
 
 class WorkerError(RuntimeError):
@@ -357,6 +358,8 @@ class _Slot:
     worker: Worker
     number: int
     retired: bool = False
+    # The GPU a local slot's relaxations run on ([parallel] local_gpus).
+    device: Optional[str] = None
 
     @property
     def label(self) -> str:
@@ -433,15 +436,46 @@ class WorkerPool:
             if not w.is_local:
                 self._preflight(w)
 
+        gpus = list(getattr(self.cfg, "parallel_local_gpus", []) or [])
         for w in self.workers:
             if not w.enabled:
                 continue
             for k in range(1, w.slots + 1):
-                self._slots.put(_Slot(worker=w, number=k))
+                # Local slots take the GPUs in turn: slot 1 the first, slot 2
+                # the second, ... and round again.
+                device = gpus[(k - 1) % len(gpus)] if (gpus and w.is_local) else None
+                self._slots.put(_Slot(worker=w, number=k, device=device))
                 self._live_slots += 1
+        if gpus:
+            self._report_gpus(gpus)
 
         self._started = True
         return self
+
+    def _report_gpus(self, gpus):
+        """Say which local slot runs on which GPU, and what may be off about it."""
+        local = next((w for w in self.workers if w.is_local and w.enabled), None)
+        if local is None or local.slots <= 0:
+            self.logger.warning("  parallel.local_gpus is set but this machine has no "
+                                "local slots (parallel.local_slots = 0): it is not used")
+            return
+        n = local.slots
+        self.logger.info("  local slots on GPUs: " + ", ".join(
+            f"{local.label}#{k} → GPU {gpus[(k - 1) % len(gpus)]}" for k in range(1, n + 1)))
+        if n < len(gpus):
+            self.logger.warning(f"  parallel.local_gpus names {len(gpus)} GPUs but there "
+                                f"are {n} local slot(s): GPU(s) {', '.join(gpus[n:])} "
+                                "will not be used")
+        elif n % len(gpus):
+            self.logger.warning(f"  {n} local slots over {len(gpus)} GPUs: some GPUs "
+                                "run one relaxation more than the others")
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if visible is not None:
+            self.logger.warning(
+                f"  CUDA_VISIBLE_DEVICES={visible} is already set where cryal runs. "
+                "Each slot's value replaces it, so the numbers in parallel.local_gpus "
+                "count the machine's GPUs as nvidia-smi does, not as this environment "
+                "sees them")
 
     def _preflight(self, worker: Worker):
         """Prove a remote machine can run a candidate, before the run needs it."""
@@ -723,7 +757,8 @@ class WorkerPool:
 
     def _evaluate_on(self, slot: _Slot, atoms, step_dir, ref_bonds, mol_size):
         if slot.worker.is_local:
-            return self._evaluate_local(atoms, step_dir, ref_bonds, mol_size)
+            with assigned_gpu(slot.device):
+                return self._evaluate_local(atoms, step_dir, ref_bonds, mol_size)
         return self._evaluate_remote(slot.worker, atoms, step_dir,
                                      ref_bonds, mol_size)
 
@@ -913,7 +948,11 @@ def build_pool(cfg, backend, logger) -> Optional[WorkerPool]:
         logger.error("No usable workers — every machine failed its check. "
                      "Falling back to serial evaluation on this machine.")
         return None
-    if pool.n_slots == 1:
+    # One slot is the serial path, unless it is a local slot given a GPU:
+    # the serial path does not choose one, so it stays in the pool.
+    pinned = bool(getattr(cfg, "parallel_local_gpus", None)) and any(
+        w.is_local and w.enabled and w.slots > 0 for w in pool.workers)
+    if pool.n_slots == 1 and not pinned:
         one = pool.describe()
         pool.close()
         _require_backend_here(cfg, "only one slot is left")
