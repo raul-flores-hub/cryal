@@ -811,6 +811,36 @@ every two structures of equal energy, and the threshold goes in the gap.
 | `max_rotation` | number ≥ 0 | `45.0` | degrees |
 | `max_translation` | number ≥ 0 | `1.0` | Å |
 | `fraction_mutated` | number in (0, 1] | `0.5` | share of the molecules a rotation or translation moves |
+| `keep_symmetry` | boolean | `false` | moves on the independent molecule that keep the space group (below) |
+| `prune` | boolean | `false` | cut a trajectory that reaches a minimum an older one already visited (below) |
+| `trajectory_length` | integer ≥ 0 | `0` | cut every trajectory after this many cycles; 0: never |
+
+The last three come from quasi-random basin hopping (QR-BH: Yang and Day,
+*J. Chem. Theory Comput.* 2021, 17, 1988, doi 10.1021/acs.jctc.0c01101), which
+found minima sooner than quasi-random sampling alone, best with a high
+temperature and many short trajectories.
+
+- **`keep_symmetry`**: as `[ga] keep_symmetry`. A walker whose minimum has one
+  independent molecule in a general position moves that molecule, and the
+  group rebuilds the cell; trials are `hop_<move>_sym`, with their group. Other
+  walkers make the P1 moves.
+- **`prune`**: after each cycle, a trajectory that has just accepted a minimum
+  visited (as its start or an accepted minimum, same structure by
+  `[duplicates]`) by an **older** trajectory of **another** walker is cut. A walker
+  returning to its own history, earlier trajectories included, is not cut, and
+  of two trajectories that meet the older is kept.
+- **`trajectory_length`**: every trajectory is cut after that many cycles.
+- **Restarts.** A cut walker spends its next cycle's trials on fresh structures
+  from the generator (`hop_restart`), and the lowest of them, relaxed, becomes
+  the start of its new trajectory without the Metropolis test. QR-BH restarts
+  from a new quasi-random (Sobol) structure; CrYAL's generator places molecules
+  through PyXtal, whose draws cannot follow a Sobol sequence, so the restarts
+  are random.
+- The minimum where a trajectory was cut carries `cut` (the reason) in the
+  database, and the log names each cut, so a resumed run continues the same
+  trajectories.
+
+Whether these options help has not been measured in CrYAL yet.
 
 ### `[pso]` — `algorithm = "pso"` only
 

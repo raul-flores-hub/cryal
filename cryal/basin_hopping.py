@@ -43,12 +43,37 @@ chosen at random by `moves` weight. Children go through the same repair —
 push rigid molecules apart, stretch a cell a molecule meets itself in,
 expand — before they are relaxed like any other candidate.
 
+QR-BH options
+=============
+Three options from quasi-random basin hopping (Yang and Day, J. Chem. Theory
+Comput. 2021, 17, 1988, doi 10.1021/acs.jctc.0c01101), all off by default:
+
+  keep_symmetry      moves on the independent molecule, the cell rebuilt by
+                     the space group (cryal/ga_symmetry.py), for a walker whose
+                     minimum has Z' = 1 in a general position; the P1 moves
+                     otherwise. Trials are hop_<move>_sym, with their group.
+  prune              a trajectory that accepts a minimum an older trajectory of
+                     another walker already visited is cut: no evaluations
+                     are spent walking a basin someone has walked. A walker
+                     returning to its own history is not cut, and of two
+                     trajectories that meet, the older is kept.
+  trajectory_length  every trajectory is cut after this many cycles: many
+                     short trajectories, which Yang and Day found best.
+
+A cut walker restarts: in the next cycle its share of trials are fresh
+structures from the generator (hop_restart), and the lowest of them, relaxed,
+is accepted without the Metropolis test as the start of its new trajectory.
+Yang and Day restart from a new quasi-random (Sobol) structure; CrYAL's
+generator places molecules through PyXtal, whose random draws cannot be fed a
+Sobol sequence, so the restarts are random.
+
 State
 =====
 All of it is in the database: a trial's record carries its `walker`, its
 `parents` (the walker's minimum it was made from) and, once the cycle is
-settled, `accepted`. A walker is at its last accepted record, or at its
-starting structure. So resuming needs nothing else, and a cycle interrupted
+settled, `accepted`; a minimum where a trajectory was cut carries `cut`, the
+reason. A walker is at its last accepted record, or at its starting
+structure; an accepted hop_restart record starts a new trajectory. So resuming needs nothing else, and a cycle interrupted
 after its trials were evaluated but before they were settled is settled
 when the run resumes.
 """
@@ -56,10 +81,11 @@ when the run resumes.
 from typing import Dict, List
 
 import numpy as np
+from ase.io import read
 
 from .config import BH_MOVES, Config
 from .genetic import (MAX_ATTEMPTS, distinct_lowest, duplicate_settings,
-                      load_parents, realize, rotate, strain, translate)
+                      load_parents, realize, rotate, same_structure, strain, translate)
 from .search import Strategy, run_search
 from .structure_gen import generate_structures
 
@@ -79,18 +105,65 @@ def starting_points(records: List[Dict], cfg: Config, mol=None) -> List[Dict]:
                            cfg, mol)
 
 
+def history(records: List[Dict], cfg: Config, mol=None,
+            before_cycle=None) -> Dict[int, List[Dict]]:
+    """
+    Each walker's trajectories, oldest first, over the cycles before
+    `before_cycle` (all, if not given): [{'start': record, 'visited': [...]}].
+    A trajectory starts at the walker's starting structure or at an accepted
+    hop_restart record, and visits its start and every record the walker
+    accepted after it.
+    """
+    hist = {w: [{'start': r, 'visited': [r]}]
+            for w, r in enumerate(starting_points(records, cfg, mol))}
+    for r in sorted(records, key=lambda r: r['id']):
+        w = r.get('walker')
+        if not r.get('accepted') or w not in hist:
+            continue
+        if before_cycle is not None and r['cycle'] >= before_cycle:
+            continue
+        if r.get('source') == 'hop_restart':
+            hist[w].append({'start': r, 'visited': [r]})
+        else:
+            hist[w][-1]['visited'].append(r)
+    return hist
+
+
 def positions(records: List[Dict], cfg: Config, mol=None,
               before_cycle=None) -> Dict[int, Dict]:
     """
     Where each walker is: its last accepted record (of the cycles before
     `before_cycle`, if given), or its starting structure.
     """
-    here = dict(enumerate(starting_points(records, cfg, mol)))
-    for r in sorted(records, key=lambda r: r['id']):
-        if r.get('accepted') and r.get('walker') in here:
-            if before_cycle is None or r['cycle'] < before_cycle:
-                here[r['walker']] = r
-    return here
+    return {w: trajs[-1]['visited'][-1]
+            for w, trajs in history(records, cfg, mol, before_cycle).items()}
+
+
+def cut_reason(w: int, hist: Dict[int, List[Dict]], cycle: int, cfg: Config,
+               mol=None):
+    """
+    Why walker w's trajectory ends after `cycle`, or None: it has run
+    trajectory_length cycles, or (prune) the minimum it accepted in this cycle
+    is one an older trajectory of another walker visited.
+    """
+    T = hist[w][-1]
+    pos = T['visited'][-1]
+    if pos.get('cut'):
+        return None
+    if cfg.bh_trajectory_length and cycle - T['start']['cycle'] >= cfg.bh_trajectory_length:
+        return f"its trajectory ran {cfg.bh_trajectory_length} cycle(s)"
+    if cfg.bh_prune and pos['cycle'] == cycle:
+        for v, trajs in hist.items():
+            if v == w:
+                continue
+            for U in trajs:
+                if U['start']['id'] >= T['start']['id']:
+                    continue                    # only older trajectories count
+                for x in U['visited']:
+                    if same_structure(pos, x, cfg, mol):
+                        return (f"it reached record {x['id']}, visited by walker {v}'s "
+                                "older trajectory")
+    return None
 
 
 def shares(n: int, walkers: int, cycle: int) -> List[int]:
@@ -120,9 +193,32 @@ class BasinHopping(Strategy):
         cfg, logger, rng = ctx.cfg, ctx.logger, ctx.rng
         n = cfg.structures_per_cycle
         here = positions(ctx.db.records, cfg, ctx.mol)
-        genomes = load_parents(list(here.values()), ctx.mol, logger)
-        walkers = [w for w in sorted(here) if here[w]['id'] in genomes]
+        restart = [w for w in sorted(here) if here[w].get('cut')]
+        moving = {w: r for w, r in here.items() if w not in restart}
+        genomes = load_parents(list(moving.values()), ctx.mol, logger)
+        walkers = [w for w in sorted(moving) if moving[w]['id'] in genomes]
         out: List[Dict] = []
+        all_walkers = sorted(set(walkers) | set(restart))
+        quota = dict(zip(all_walkers, shares(n, len(all_walkers), cycle))) if all_walkers else {}
+        if restart:
+            logger.info(f"  basin hopping: restarting walker(s) {restart} from fresh structures")
+            for w in restart:
+                if not quota.get(w):
+                    continue
+                for s in generate_structures(cfg.molecule_file, cfg, quota[w],
+                                             suggestions=None, logger=logger):
+                    s.update(source='hop_restart', parents=[], walker=w)
+                    out.append(s)
+        sym = {}
+        if cfg.bh_keep_symmetry and walkers:
+            from .ga_symmetry import symmetric_parent
+            for w in walkers:
+                try:
+                    sym[w] = symmetric_parent(read(here[w]['cif_path']), ctx.mol, cfg.Z)
+                except Exception:
+                    sym[w] = None
+            logger.info(f"  basin hopping: {sum(v is not None for v in sym.values())}"
+                        f"/{len(walkers)} walkers move with symmetry (Z' = 1)")
         if walkers:
             names = [m for m in BH_MOVES if cfg.bh_moves[m] > 0]
             p = np.array([cfg.bh_moves[m] for m in names])
@@ -131,27 +227,41 @@ class BasinHopping(Strategy):
             logger.info(f"Walkers: {len(walkers)} at E in [{min(energies):.4f}, "
                         f"{max(energies):.4f}] eV")
             failed: Dict[str, int] = {}
-            for w, k in zip(walkers, shares(n, len(walkers), cycle)):
+            for w in walkers:
+                k = quota[w]
                 parent = here[w]
                 made = 0
                 for _ in range(k * MAX_ATTEMPTS):
                     if made >= k:
                         break
                     move = names[rng.choice(len(names), p=p)]
-                    g = genomes[parent['id']]
-                    if move == "strain":
-                        child = strain(g, cfg.bh_strain_sigma, rng)
-                    elif move == "rotation":
-                        child = rotate(g, cfg.bh_fraction_mutated, cfg.bh_max_rotation, rng)
+                    source, group = f'hop_{move}', None
+                    if sym.get(w) is not None:
+                        from . import ga_symmetry as S
+                        if move == "strain":
+                            sc = S.sym_strain(sym[w], cfg.bh_strain_sigma, rng)
+                        elif move == "rotation":
+                            sc = S.sym_rotate(sym[w], cfg.bh_max_rotation, rng)
+                        else:
+                            sc = S.sym_translate(sym[w], cfg.bh_max_translation, rng)
+                        atoms, why = S.realize_symmetric(sc, ctx.mol, cfg)
+                        source, group = f'hop_{move}_sym', sc.space_group
+                        why = f"sym_{why}" if why else why
                     else:
-                        child = translate(g, cfg.bh_fraction_mutated,
-                                          cfg.bh_max_translation, rng)
-                    atoms, why = realize(child, ctx.mol, cfg)
+                        g = genomes[parent['id']]
+                        if move == "strain":
+                            child = strain(g, cfg.bh_strain_sigma, rng)
+                        elif move == "rotation":
+                            child = rotate(g, cfg.bh_fraction_mutated, cfg.bh_max_rotation, rng)
+                        else:
+                            child = translate(g, cfg.bh_fraction_mutated,
+                                              cfg.bh_max_translation, rng)
+                        atoms, why = realize(child, ctx.mol, cfg)
                     if atoms is None:
                         failed[why] = failed.get(why, 0) + 1
                         continue
-                    out.append({'atoms': atoms, 'space_group': None,
-                                'source': f'hop_{move}', 'parents': [parent['id']],
+                    out.append({'atoms': atoms, 'space_group': group,
+                                'source': source, 'parents': [parent['id']],
                                 'walker': w})
                     made += 1
             if failed and len(out) < n:
@@ -184,15 +294,27 @@ class BasinHopping(Strategy):
             group = [r for r in trials if r['walker'] == w]
             best = min(group, key=lambda r: r['energy'])
             current = here.get(w)
-            ok = True if current is None else accept(
+            # A restart is the start of a new trajectory, taken as it comes.
+            restarting = all(r.get('source') == 'hop_restart' for r in group)
+            ok = True if (current is None or restarting) else accept(
                 (best['energy'] - current['energy']) / cfg.Z, cfg.bh_temperature,
                 ctx.rng.random())
             for r in group:
                 r['accepted'] = bool(ok and r is best)
             moved += ok
+        cuts = []
+        if cfg.bh_prune or cfg.bh_trajectory_length:
+            hist = history(db.records, cfg, ctx.mol, before_cycle=cycle + 1)
+            for w in sorted(hist):
+                why = cut_reason(w, hist, cycle, cfg, ctx.mol)
+                if why:
+                    hist[w][-1]['visited'][-1]['cut'] = why
+                    cuts.append(f"walker {w}: {why}")
         db.save()
         ctx.logger.info(f"  basin hopping: {moved}/{len(walkers)} walkers moved "
                         f"(kT = {cfg.bh_temperature:g} eV/molecule)")
+        for c in cuts:
+            ctx.logger.info(f"  basin hopping: cut {c}; it restarts next cycle")
 
     def settings(self, cfg):
         return {
@@ -203,6 +325,9 @@ class BasinHopping(Strategy):
             'max_rotation':     cfg.bh_max_rotation,
             'max_translation':  cfg.bh_max_translation,
             'fraction_mutated': cfg.bh_fraction_mutated,
+            'keep_symmetry':    cfg.bh_keep_symmetry,
+            'prune':            cfg.bh_prune,
+            'trajectory_length': cfg.bh_trajectory_length,
             'duplicates':       duplicate_settings(cfg),
         }
 

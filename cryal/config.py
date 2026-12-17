@@ -233,6 +233,14 @@ class Config:
     bh_max_rotation:     float = 45.0    # degrees
     bh_max_translation:  float = 1.0     # Å
     bh_fraction_mutated: float = 0.5
+    # QR-BH (Yang and Day, J. Chem. Theory Comput. 2021, 17, 1988): moves on
+    # the independent molecule that keep the space group (as ga.keep_symmetry);
+    # cutting a trajectory that reaches a minimum an older one already visited;
+    # and restarting every trajectory after trajectory_length cycles (0: never).
+    # A cut or finished walker restarts from fresh structures of the generator.
+    bh_keep_symmetry:    bool  = False
+    bh_prune:            bool  = False
+    bh_trajectory_length: int  = 0
 
     # --- PARTICLE SWARM (algorithm = "pso") ---
     # Read only by cryal/pso.py; the budget is [active_learning]'s.
@@ -677,6 +685,9 @@ _SCHEMA = {
         "max_rotation":         ("bh_max_rotation", _nonneg),
         "max_translation":      ("bh_max_translation", _nonneg),
         "fraction_mutated":     ("bh_fraction_mutated", _fraction),
+        "keep_symmetry":        ("bh_keep_symmetry", _bool),
+        "prune":                ("bh_prune", _bool),
+        "trajectory_length":    ("bh_trajectory_length", _positive_int_or_zero),
     },
     "pso": {
         "random_fraction":      ("pso_random_fraction", _unit),
