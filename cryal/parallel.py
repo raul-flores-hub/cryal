@@ -70,6 +70,7 @@ Configuration (cryal.toml)
 """
 
 import os
+import copy
 import json
 import queue
 import shlex
@@ -106,18 +107,60 @@ def atoms_to_dict(atoms: Atoms) -> dict:
     Explicit rather than a file format: the cell must survive the round trip
     intact, and an .xyz silently drops it.
     """
-    return {
+    d = {
         "symbols":   list(atoms.get_chemical_symbols()),
         "positions": atoms.get_positions().tolist(),
         "cell":      atoms.cell.array.tolist(),
         "pbc":       [bool(x) for x in atoms.pbc],
     }
+    # A [[level]] chain's energies travel with its structure, from a remote
+    # worker and through the cycle plan, to the database record.
+    if "level_energies" in atoms.info:
+        d["level_energies"] = [float(e) for e in atoms.info["level_energies"]]
+    return d
 
 
 def atoms_from_dict(d: dict) -> Atoms:
     """Rebuild what atoms_to_dict() wrote."""
-    return Atoms(symbols=d["symbols"], positions=d["positions"],
-                 cell=d["cell"], pbc=d.get("pbc", True))
+    atoms = Atoms(symbols=d["symbols"], positions=d["positions"],
+                  cell=d["cell"], pbc=d.get("pbc", True))
+    if "level_energies" in d:
+        atoms.info["level_energies"] = list(d["level_energies"])
+    return atoms
+
+
+def remote_job_paths(job_files: dict, job_dir: str) -> dict:
+    """Where each of a backend's job files goes on a worker.
+
+    A plain attribute keeps its file name. A [[level]] chain keys its files
+    'level<k>:<attribute>', and each is renamed 'level<k>_<name>', so that two
+    levels whose input scripts share a file name do not overwrite each other.
+    """
+    out = {}
+    for attr, local_path in (job_files or {}).items():
+        base = os.path.basename(local_path)
+        if ":" in attr:
+            base = f"{attr.split(':', 1)[0]}_{base}"
+        out[attr] = f"{job_dir}/files/{base}"
+    return out
+
+
+def point_config_at(config: dict, remote: dict) -> dict:
+    """The worker's configuration, its file attributes set to `remote`'s paths.
+
+    'level<k>:<attribute>' sets that attribute in level k's own settings. The
+    levels are copied first: the dictionary shares them with the server's live
+    configuration, which must keep pointing at the server's files.
+    """
+    if any(":" in attr for attr in remote):
+        config["levels"] = copy.deepcopy(config.get("levels", []))
+    for attr, path in remote.items():
+        if ":" in attr:
+            tag, name = attr.split(":", 1)
+            config["levels"][int(tag[len("level"):]) - 1]["set"][name] = path
+        else:
+            config[attr] = path
+    return config
 
 
 # ---------------------------------------------------------------------------
@@ -446,10 +489,12 @@ class WorkerPool:
                 "guaranteed comparable")
 
         # Ship whatever the backend cannot work without.
-        for attr, local_path in (self.backend.job_files(self.cfg) or {}).items():
+        job_files = self.backend.job_files(self.cfg) or {}
+        remote = remote_job_paths(job_files, worker.job_dir)
+        for attr, local_path in job_files.items():
             if not local_path or not os.path.exists(local_path):
                 return fail(f"{attr}: local file not found ({local_path})")
-            remote_path = f"{worker.job_dir}/files/{os.path.basename(local_path)}"
+            remote_path = remote[attr]
             rc, out, err = self.ssh.push(worker, local_path, remote_path, timeout=300)
             if rc != 0:
                 return fail(f"could not copy {local_path} ({err.strip() or rc})")
@@ -502,9 +547,8 @@ class WorkerPool:
                     "default for it")
                 continue
             d[f.name] = value
-        for attr, local_path in (self.backend.job_files(self.cfg) or {}).items():
-            d[attr] = f"{worker.job_dir}/files/{os.path.basename(local_path)}"
-        return d
+        return point_config_at(d, remote_job_paths(self.backend.job_files(self.cfg),
+                                                    worker.job_dir))
 
     def _validate_remote(self, worker: Worker) -> bool:
         """Run the backend's own validate_config() on the worker."""

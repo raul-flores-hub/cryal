@@ -807,6 +807,9 @@ class TestInputKeysAreRead(unittest.TestCase):
 
     # Computed after load, not set by the user.
     DERIVED = {"mol_weight"}
+    # Filled from input, but not through _SCHEMA: [[level]] tables are read by
+    # config._parse_levels, each level with the schema of the backend sections.
+    SET_ELSEWHERE = {"levels"}
 
     def _schema_fields(self):
         from cryal.config import _SCHEMA
@@ -824,7 +827,7 @@ class TestInputKeysAreRead(unittest.TestCase):
     def test_every_setting_has_a_key(self):
         import dataclasses
         settable = {f.name for f in dataclasses.fields(Config)
-                    if not f.name.startswith("_")} - self.DERIVED
+                    if not f.name.startswith("_")} - self.DERIVED - self.SET_ELSEWHERE
         missing = sorted(settable - {f for _, f in self._schema_fields()})
         self.assertEqual(missing, [], f"settings cryal.toml cannot set: {missing}")
 

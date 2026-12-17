@@ -52,6 +52,17 @@ def backend_class(name: str):
             f"{', '.join(available_backends())}") from None
 
 
+def is_batched(cfg) -> bool:
+    """Does the configured backend relax its candidates in batches?
+
+    A class attribute for a single backend; for a [[level]] chain, true as
+    soon as one of its levels is.
+    """
+    cls = backend_class(getattr(cfg, "energy_backend", "lammps_mace"))
+    check = getattr(cls, "is_batched", None)
+    return bool(check(cfg)) if check else bool(getattr(cls, "batched", False))
+
+
 def get_backend(cfg, logger=None) -> EnergyBackend:
     """Instantiate the backend named by cfg.energy_backend."""
     return backend_class(getattr(cfg, "energy_backend", "lammps_mace"))(cfg, logger)
@@ -62,6 +73,8 @@ from . import lammps_mace   # noqa: E402,F401
 from . import ase_calculator  # noqa: E402,F401
 from . import uma           # noqa: E402,F401
 from . import nvalchemi     # noqa: E402,F401
+from . import levels        # noqa: E402,F401
 
 __all__ = ["EnergyBackend", "get_reference_bonds", "check_molecular_integrity",
-           "register", "available_backends", "backend_class", "get_backend"]
+           "register", "available_backends", "backend_class", "get_backend",
+           "is_batched"]

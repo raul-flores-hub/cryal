@@ -543,6 +543,84 @@ nvalchemi, once in 27. Keep one engine for a whole search. Not available with
 | `max_steps` | integer | `500` | a relaxation not converged by then is discarded; the end of each cycle reports how much of this budget the relaxations needed |
 | `relax_cell` | boolean | `true` | relax the cell as well as the positions |
 
+### `[[level]]` — several levels of theory, one after the other
+
+Instead of `[backend]`, a run can relax every candidate through a chain of
+levels, each a backend of its own, in the manner of USPEX's relaxation steps.
+For example, a small model first, then a larger one, then DFT:
+
+```toml
+[[level]]
+name   = "small"
+engine = "lammps_mace"
+[level.lammps]
+input   = "in_small.lammps"
+command = "lmp -k on g 1 -sf kk -pk kokkos newton on neigh half"
+
+[[level]]
+name   = "medium"
+engine = "lammps_mace"
+[level.lammps]
+input   = "in_medium_minimize.lammps"
+command = "lmp -k on g 1 -sf kk -pk kokkos newton on neigh half"
+
+[[level]]
+name   = "dft"
+engine = "ase"
+energy_sanity_max = false
+[level.ase]
+calculator        = "ase.calculators.cp2k.CP2K"
+calculator_kwargs = { xc = "PBE" }
+[level.relaxation]
+fmax = 0.05
+max_steps = 300
+```
+
+- **Order.** The levels run in the order they are written; there is no limit
+  on how many. Each starts from the geometry the previous one ended with, and
+  every candidate goes through all of them. The run summary lists them in
+  order before anything is computed.
+- **The energy that counts is the last level's.** The surrogate learns from
+  it, the stopping rule compares it, the database ranks by it. Every level's
+  energy is kept in the record, in order, as `level_energies`.
+- **Each level is self-contained.** Its keys are those of `[backend]` (`engine`,
+  `energy_sanity_max`), plus `name` and the tables `[level.lammps]`,
+  `[level.ase]`, `[level.uma]`, `[level.nvalchemi]` and `[level.relaxation]`,
+  with the same keys as `[backend.lammps]` … `[relaxation]` above. What a
+  level does not set takes the engine's default — never another level's
+  value. A file with `[[level]]` tables cannot also have `[backend]` or
+  `[relaxation]`. A table such as `[level.lammps]` belongs to the `[[level]]`
+  written just above it, so write each level whole before starting the next.
+- **`name`** labels the level in the log, in rejection reasons and in its
+  working directory (`steps/<candidate>/level<k>_<name>/`); it defaults to the
+  engine's name, and two levels cannot share one. `energy_sanity_max` is per
+  level, since it depends on that level's zero of energy.
+- **Checks after every level.** The energy bound and molecular integrity are
+  checked after each level, not only at the end: a candidate that fails a level
+  is discarded there (the reason begins `level <k> (<name>):`), and never
+  reaches the more expensive levels. The overlap gate runs once, before level 1.
+- **Engines.** Any backend can be a level. DFT runs through `engine = "ase"`
+  with the code's ASE calculator (SIESTA, CP2K, Quantum ESPRESSO, …): ASE's
+  optimizer relaxes cell and positions, and the code computes each step's
+  energy and forces. A later level usually only needs to minimize: give it an
+  input script without MD (`[level.lammps] input`), or `stages = []` in
+  `[level.nvalchemi]`.
+- **Batches and parallel runs.** If any level is batched (`nvalchemi`), each
+  group of candidates goes through level 1 together, the survivors through
+  level 2, and so on; as with a single batched backend, `[parallel]` is then
+  refused. Otherwise `[parallel]` works as usual: a worker receives every
+  level's files and runs the whole chain for its candidate, so it needs every
+  level's software installed. A chain runs several candidates at once in one
+  process only if all of its levels can.
+- **What is yours to check.** Whether the machines can run every level — two
+  models in the GPU's memory, a DFT code on a worker's `PATH` — is not
+  something CrYAL can know. It validates each level's configuration at start
+  and warns about programs missing on a worker; the rest is up to you.
+- **Resuming.** The levels are written to `levels.json` in `output_dir`. A
+  resumed run whose levels differ in number, name or engine is refused, since
+  its energies would not be comparable with the database's; a change in a
+  level's settings alone is allowed, with a warning naming it.
+
 ### `[active_learning]` — the budget, for every algorithm
 
 | key | type | default | meaning |
@@ -793,7 +871,8 @@ Everything goes to `general.output_dir`:
 | `cycle_in_progress.json` | while a cycle runs: its candidates, written before any is evaluated, and each one's outcome as it arrives. Removed when the cycle ends |
 | `cycles.json` | every finished cycle, with how many candidates it planned and kept |
 | `structures/` | the relaxed structure of every record, as CIF |
-| `steps/` | each candidate's working directory (backend input and output) |
+| `steps/` | each candidate's working directory (backend input and output); with `[[level]]`, one subdirectory per level, `level<k>_<name>/` |
+| `levels.json` | with `[[level]]`: the levels the run used, which a resume is checked against |
 | `cycleNNN_report.json` | per cycle: best structure, energy, density and β statistics |
 | `cycleNNN_suggestions.json` | BACH: the GP's suggestions for that cycle |
 | `pool_cycleNNN/` | BACH: the pool structures of that cycle |
@@ -801,7 +880,8 @@ Everything goes to `general.output_dir`:
 
 Every record has `id`, `cycle`, `source`, `space_group`, `energy` (eV per
 cell), `density`, `volume`, `a`, `b`, `c`, `alpha`, `beta`, `gamma`, `cif_path`,
-`n_chpi` and `space_group_relaxed`.
+`n_chpi` and `space_group_relaxed`; with `[[level]]`, also `level_energies`
+(every level's energy, in order; `energy` is the last).
 
 `space_group` is the group the candidate was **generated** in (`null` for
 seeds, perturbations and the other searches' candidates).

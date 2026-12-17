@@ -44,6 +44,7 @@ worker's reason back so a distributed run reads like a local one.
 """
 
 import os
+import re
 import threading
 from abc import ABC, abstractmethod
 
@@ -149,6 +150,37 @@ def integrity_problem(atoms, mol_size: int, ref_bonds, mode: str = "stretch"):
 def check_molecular_integrity(atoms, mol_size: int, ref_bonds, mode: str = "stretch") -> bool:
     """True if the relaxed crystal still holds the molecule (see integrity_problem)."""
     return integrity_problem(atoms, mol_size, ref_bonds, mode) is None
+
+
+# ---------------------------------------------------------------------------
+# Where each level of a multi-level relaxation works
+# ---------------------------------------------------------------------------
+
+_LEVEL_DIR = re.compile(r"^level\d+_")
+
+
+def level_dir(step_dir: str, k: int, name: str) -> str:
+    """The directory level k (1-based) of a [[level]] scheme works in.
+
+    Inside the candidate's own step directory, so that a remote worker's
+    task directory holds everything its candidate produced, and is fetched
+    and cleaned up as one.
+    """
+    return os.path.join(step_dir, f"level{k}_{name}")
+
+
+def split_level_dir(path: str):
+    """(candidate step directory, level tag or None) of a working directory.
+
+    A batched backend names each structure of its batch after its directory,
+    and under a [[level]] scheme every candidate's directory for one level has
+    the same last component. This recovers the candidate's own name.
+    """
+    path = os.path.normpath(path)
+    base = os.path.basename(path)
+    if _LEVEL_DIR.match(base):
+        return os.path.dirname(path), base
+    return path, None
 
 
 # ---------------------------------------------------------------------------

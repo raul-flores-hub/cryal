@@ -26,6 +26,8 @@ CrYAL used before (% SECTION headers) are turned into cryal.toml by
 Provides a Config dataclass with typed fields and sensible defaults.
 """
 
+import copy
+import dataclasses
 import difflib
 import os
 import tomllib
@@ -106,6 +108,12 @@ class Config:
     nva_fmax:            float = 1e-3        # eV/Å, L-BFGS criterion
     nva_max_steps:       int   = 10000       # L-BFGS steps
     nva_timeout:         int   = 0           # s per batch; 0 = no limit
+
+    # --- RELAXATION LEVELS ---
+    # [[level]] tables, in the order written: each a whole backend
+    # configuration, {"name": str, "set": {Config field: value}} with every
+    # backend field (see level_config). Empty: one backend, from [backend].
+    levels:              List[Dict[str, Any]] = field(default_factory=list)
 
     # --- ACTIVE LEARNING ---
     num_cycles:          int   = 10
@@ -728,6 +736,98 @@ def _apply(doc: dict, cfg: Config, prefix: str = "") -> None:
 
 
 # ---------------------------------------------------------------------------
+# [[level]]: several backends, one after the other
+# ---------------------------------------------------------------------------
+
+#: The sections whose keys configure a backend. A level sets all of them.
+_BACKEND_SECTIONS = ("backend", "backend.lammps", "backend.ase", "backend.uma",
+                     "backend.nvalchemi", "relaxation")
+
+#: [level.<table>] -> the section whose keys it takes.
+_LEVEL_TABLES = {"lammps": "backend.lammps", "ase": "backend.ase",
+                 "uma": "backend.uma", "nvalchemi": "backend.nvalchemi",
+                 "relaxation": "relaxation"}
+
+
+def _backend_fields():
+    out = []
+    for section in _BACKEND_SECTIONS:
+        for fields_, _ in _SCHEMA[section].values():
+            for f in (fields_ if isinstance(fields_, tuple) else (fields_,)):
+                if f not in out:
+                    out.append(f)
+    return out
+
+
+BACKEND_FIELDS = _backend_fields()
+
+
+def _parse_levels(value) -> List[Dict[str, Any]]:
+    """The [[level]] array, in file order, each level typed and complete."""
+    if isinstance(value, dict):
+        raise ValueError("level: write each level as a [[level]] table (double "
+                         "brackets), one per level, in the order they run")
+    if not isinstance(value, list) or not value:
+        raise ValueError("level: needs at least one [[level]] table")
+    levels, names = [], []
+    for i, doc in enumerate(value):
+        here = f"level[{i + 1}]"
+        if not isinstance(doc, dict):
+            raise ValueError(f"{here}: must be a table")
+        if "engine" not in doc:
+            raise ValueError(f"{here}: needs engine = \"...\" (the backend this level runs)")
+        tmp = Config()
+        top = {"engine": _SCHEMA["backend"]["engine"],
+               "energy_sanity_max": _SCHEMA["backend"]["energy_sanity_max"]}
+        name = None
+        for key, v in doc.items():
+            path = f"{here}.{key}"
+            if key == "name":
+                name = _str(path, v)
+            elif key in top:
+                f, conv = top[key]
+                setattr(tmp, f, conv(path, v))
+            elif key in _LEVEL_TABLES:
+                if not isinstance(v, dict):
+                    raise ValueError(f"{path}: must be a table, [level.{key}]")
+                schema = _SCHEMA[_LEVEL_TABLES[key]]
+                for k2, v2 in v.items():
+                    if k2 not in schema:
+                        close = difflib.get_close_matches(k2, list(schema), n=1)
+                        raise ValueError(f"{path}.{k2}: unknown key in [level.{key}]"
+                                         + (f"; did you mean '{close[0]}'?" if close else ""))
+                    f, conv = schema[k2]
+                    setattr(tmp, f, conv(f"{path}.{k2}", v2))
+            else:
+                known = ["name"] + list(top) + list(_LEVEL_TABLES)
+                close = difflib.get_close_matches(key, known, n=1)
+                raise ValueError(f"{path}: unknown key in [[level]]"
+                                 + (f"; did you mean '{close[0]}'?" if close else ""))
+        name = name or tmp.energy_backend
+        if not name.replace("_", "").replace("-", "").isalnum():
+            raise ValueError(f"{here}.name: {name!r} names a directory; use letters, "
+                             "digits, '-' and '_'")
+        if name in names:
+            raise ValueError(f"{here}: two levels are named {name!r}; give each a "
+                             "different name = \"...\"")
+        names.append(name)
+        levels.append({"name": name,
+                       "set": {f: copy.deepcopy(getattr(tmp, f)) for f in BACKEND_FIELDS}})
+    return levels
+
+
+def level_config(cfg: "Config", i: int) -> "Config":
+    """The configuration level i (0-based) runs with.
+
+    Everything outside the backend is the run's; the backend fields are the
+    level's own, which is to say its table's values over the engine defaults.
+    Nothing comes from another level, nor from [backend], which a file with
+    [[level]] tables does not have.
+    """
+    return dataclasses.replace(cfg, levels=[], **copy.deepcopy(cfg.levels[i]["set"]))
+
+
+# ---------------------------------------------------------------------------
 # Factory function
 # ---------------------------------------------------------------------------
 
@@ -750,8 +850,20 @@ def load_config(filepath: str = "cryal.toml") -> Config:
                     "cryal.toml") from exc
             raise ValueError(f"{filepath}: {exc}") from exc
 
+    levels = doc.pop("level", None)
+    if levels is not None:
+        clash = [s for s in ("backend", "relaxation") if s in doc]
+        if clash:
+            raise ValueError(f"[[level]] and [{clash[0]}] cannot both be given: each "
+                             "level carries its own engine and settings, so move "
+                             f"[{clash[0]}] into the levels that need it")
     cfg = Config()
     _apply(doc, cfg)
+    if levels is not None:
+        cfg.levels = _parse_levels(levels)
+        cfg.energy_backend = "levels"
+        # The run-wide bound means nothing here: each level checks its own.
+        cfg.energy_sanity_max = None
 
     if cfg.gp_acquisition == "thompson" and cfg.gp_batch == "believer":
         raise ValueError('gp.batch = "believer" applies to gp.acquisition = "ei" or '
@@ -784,12 +896,13 @@ def load_config(filepath: str = "cryal.toml") -> Config:
     # A backend that relaxes a whole batch on one GPU has no use for slots, and
     # sending its batches to other machines is a design of its own.
     if cfg.use_parallel:
-        from .backends import backend_class
-        if getattr(backend_class(cfg.energy_backend), "batched", False):
-            raise ValueError(f'parallel.enabled: backend.engine = "{cfg.energy_backend}" '
-                             'relaxes its candidates in batches on one GPU and does '
-                             'not run on [parallel] slots or workers; set '
-                             'parallel.enabled = false')
+        from .backends import is_batched
+        if is_batched(cfg):
+            what = ("a [[level]] relaxes" if cfg.levels else
+                    f'backend.engine = "{cfg.energy_backend}" relaxes')
+            raise ValueError(f'parallel.enabled: {what} its candidates in batches on '
+                             'one GPU and does not run on [parallel] slots or workers; '
+                             'set parallel.enabled = false')
 
     # --- Validate required files ---
     if not os.path.exists(cfg.molecule_file):

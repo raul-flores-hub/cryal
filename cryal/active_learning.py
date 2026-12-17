@@ -317,6 +317,52 @@ def resume_point(cfg: Config, db: "CrystalDatabase", logger):
     return True, None, last_cycle + 1
 
 
+LEVELS_FILE = "levels.json"
+
+
+def check_levels(cfg: Config, db: "CrystalDatabase", logger) -> None:
+    """Keep a database to one relaxation scheme.
+
+    The energies in a database are only comparable if every record went
+    through the same levels. A resumed run whose [[level]] list differs in
+    number, names or engines from the one that wrote the database is refused;
+    a change only in a level's settings (a path, a step limit) is allowed,
+    with a warning listing it. A run with levels writes its list to
+    levels.json in output_dir, which is what the next resume compares with.
+    """
+    path = os.path.join(cfg.output_dir, LEVELS_FILE)
+    current = json.loads(json.dumps([
+        {"name": lv["name"], "engine": lv["set"]["energy_backend"], "set": lv["set"]}
+        for lv in cfg.levels]))
+    saved = None
+    if os.path.exists(path):
+        with open(path) as f:
+            saved = json.load(f)
+    if cfg.resume and len(db):
+        before = saved or []
+        def plan(levels):
+            return [f"{lv['name']} ({lv['engine']})" for lv in levels]
+        if plan(before) != plan(current):
+            raise ValueError(
+                f"resume: {db.db_path} was written with "
+                + (" → ".join(plan(before)) if before else "a single backend, no [[level]]")
+                + ", and this input asks for "
+                + (" → ".join(plan(current)) if current else "a single backend")
+                + ". Its energies would not be comparable with the new ones; "
+                "start a new output_dir, or restore the levels it was run with")
+        changed = [f"{lv['name']}.{k}" for old, lv in zip(before, current)
+                   for k in lv["set"] if old["set"].get(k) != lv["set"].get(k)]
+        if changed:
+            logger.warning("resume: these level settings differ from the run being "
+                           "continued: " + ", ".join(changed) + " — if any of them "
+                           "changes the energies, the database now mixes two schemes")
+    if current:
+        with open(path, "w") as f:
+            json.dump(current, f, indent=2)
+    elif saved is not None and not (cfg.resume and len(db)):
+        os.remove(path)
+
+
 def _best_up_to(db: "CrystalDatabase", cycle: int) -> Optional[float]:
     """The best energy over the records of cycles <= cycle."""
     vals = [r['energy'] for r in db.records if r['cycle'] <= cycle]
@@ -436,6 +482,9 @@ def _record_result(s, relaxed, energy, cfg, cycle: int, step_name: str,
         'gamma':        round(cp['gamma'], 3),
         'cif_path':     cif_path,
     }
+    # A [[level]] chain: every level's energy, in order. `energy` is the last.
+    if relaxed.info.get('level_energies'):
+        record['level_energies'] = [round(e, 6) for e in relaxed.info['level_energies']]
     # Which records a genetic-algorithm child was bred from (cryal/genetic.py),
     # and which basin-hopping walker a trial belongs to (basin_hopping.py).
     # BACH candidates carry none of these keys, and their records are unchanged.
@@ -675,6 +724,7 @@ def run(cfg: Config):
     # finished. A cycle it interrupted (its plan is on disk) is completed
     # first: the candidates it proposed and did not evaluate are evaluated,
     # so it ends as it would have without the interruption.
+    check_levels(cfg, db, logger)
     resume, unfinished, start_cycle = resume_point(cfg, db, logger)
     best_energy_prev = None
     no_improve_count = 0
@@ -727,7 +777,7 @@ def run(cfg: Config):
     # every candidate.
     backend = get_backend(cfg, logger)
     logger.info(f"Energy backend: {backend.describe()}")
-    if cfg.energy_sanity_max is not None:
+    if cfg.energy_sanity_max is not None and not cfg.levels:
         # Worth stating: the bound is calibrated for MACE-OFF total energies,
         # and a different potential's zero of energy can make it reject
         # everything silently.

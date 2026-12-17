@@ -50,7 +50,7 @@ import os
 import subprocess
 
 from . import register
-from .base import EnergyBackend
+from .base import EnergyBackend, split_level_dir
 
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_nvalchemi_worker.py")
 PROTOCOL_VERSION = 1
@@ -138,11 +138,15 @@ class NvalchemiBackend(EnergyBackend):
 
     def relax_batch(self, atoms_list, step_dirs, logger=None):
         logger = logger or self.logger
-        names = [os.path.basename(os.path.normpath(d)) for d in step_dirs]
+        # Each structure is named after its candidate. Under a [[level]] scheme
+        # every candidate's directory for this level has the same last
+        # component (level2_medium), so the level goes after the candidate.
+        parts = [split_level_dir(d) for d in step_dirs]
+        names = [os.path.basename(c) + (f"_{tag}" if tag else "") for c, tag in parts]
         # The batch's own directory, beside its candidates' step directories.
         # Absolute: the worker runs inside it, and output_dir may be relative.
         batch_dir = os.path.abspath(os.path.join(
-            os.path.dirname(os.path.normpath(step_dirs[0])), f"batch_{names[0]}"))
+            os.path.dirname(parts[0][0]), f"batch_{names[0]}"))
         os.makedirs(batch_dir, exist_ok=True)
         task_path = os.path.join(batch_dir, "task.json")
         result_path = os.path.join(batch_dir, "result.json")
