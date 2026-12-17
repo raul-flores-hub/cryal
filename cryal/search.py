@@ -50,6 +50,7 @@ from .active_learning import (CrystalDatabase, CyclePlan, _apply_chpi, _best_up_
                               _evaluate_batch, resume_point,
                               _reconstruct_resume_state, _save_cycle_report)
 from .backends import get_backend, get_reference_bonds
+from .completeness import assess, log_line, should_stop
 from .config import GA_OPERATORS, Config, print_config_summary
 from .parallel import build_pool
 from .structure_gen import generate_structures, load_seeds
@@ -150,10 +151,11 @@ class Strategy:
         return {}
 
 
-def _final_report(db: CrystalDatabase, cfg: Config, strategy: Strategy):
+def _final_report(db: CrystalDatabase, cfg: Config, strategy: Strategy, mol=None):
     report = {
         'algorithm':       strategy.name,
         'total_evaluated': len(db),
+        'completeness':    assess(db.records, cfg, mol) if db.records else None,
         'num_cycles_run':  max(r['cycle'] for r in db.records) if db.records else 0,
         'best_energy':     db.best_energy(),
         'top_10':          db.top_n(10),
@@ -327,6 +329,15 @@ def run_search(cfg: Config, strategy: Strategy):
                     no_improve_count = 0
             best_energy_prev = best_now
 
+            # Completeness (cryal/completeness.py): logged every cycle, and a
+            # second way to stop when active_learning.stop_completeness is set.
+            est = assess(db.records, cfg, ctx.mol)
+            logger.info(log_line(est))
+            why = should_stop(est, cfg, cycle)
+            if why:
+                logger.info(f"Completeness criterion met — stopping early ({why})")
+                break
+
             structs = strategy.propose(ctx, cycle)
             plan, n_ok = evaluate(structs, cycle)
             end_cycle(cycle, plan, n_ok, t0, best_now)
@@ -337,7 +348,7 @@ def run_search(cfg: Config, strategy: Strategy):
         logger.info(f"Total structures evaluated: {len(db)}")
         for f, s in source_stats(db.records).items():
             logger.info(f"  {f:<12} kept {s['kept']:>4}   best E={s['best_energy']:.4f} eV")
-        _final_report(db, cfg, strategy)
+        _final_report(db, cfg, strategy, ctx.mol)
         if db.records:
             logger.info(f"Best CIF:   {db.best_record()['cif_path']}")
     finally:

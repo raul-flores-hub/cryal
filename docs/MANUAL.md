@@ -667,7 +667,41 @@ max_steps = 300
 | `pool_size` | integer | `20` | BACH only: best structures whose perturbed copies join each cycle |
 | `max_no_improve_cycles` | integer | `3` | stop when the best energy has not improved (by `improvement_threshold`) for this many cycles |
 | `improvement_threshold` | number ≥ 0 | `1e-4` | eV per cell: a cycle whose best energy is within this of the previous cycle's counts as no improvement. `1e-4` is the published rule; a resumed run replays the rule with the value in the input |
+| `stop_completeness` | number in [0, 1] | `0` | also stop when the low-energy landscape is estimated this complete (below); `0`: off |
+| `completeness_estimator` | `"chao1"` or `"good_turing"` | `"chao1"` | which estimate `stop_completeness` is compared with |
+| `completeness_window` | number > 0 | `10.0` | kJ/mol per molecule above the best within which structures count |
 | `ga_fraction` | number in [0, 1] | `0.0` | BACH only: share of the random part bred by the GA (§4.2) |
+
+**Completeness.** Every cycle the log estimates how much of the low-energy
+landscape the run has seen, and `final_report.json` keeps the last estimate
+under `completeness`. Each evaluated structure within `completeness_window`
+kJ/mol per molecule of the best is an observation; structures that are the
+same by `[duplicates]` are one distinct structure; f₁ and f₂ count the distinct
+structures seen once and twice. Two standard estimates follow:
+
+- **`chao1`**: the share of the distinct structures already seen,
+  S_obs / (S_obs + f₁(f₁ − 1) / (2(f₂ + 1))), the bias-corrected Chao1 estimate
+  of how many there are. It is what Neumann and van de Streek (*Faraday
+  Discuss.* 2018, doi 10.1039/C8FD00069G) stop on: search until 99 % of the
+  structures are estimated to be found.
+- **`good_turing`**: 1 − f₁ / n, the chance that the next structure is one
+  already seen. It weighs structures by how often they come up, and reaches a
+  high value sooner.
+
+With `stop_completeness` set (0.99, say), a run stops when the chosen estimate
+reaches it, or by `max_no_improve_cycles`, whichever comes first; to stop on
+completeness alone, raise `max_no_improve_cycles`. It never stops on it before
+cycle 1 has finished, nor with fewer than 20 observations in the window.
+
+- **The window.** 10 kJ/mol per molecule suits a model whose ranking can be
+  trusted to about that, such as MACE-OFF24 medium. With a small model the
+  experimental structure can lie further up (the benchmark found phases that
+  small put above that window): widen it.
+- **Guided searches.** Both estimates assume the structures are drawn at random
+  from a fixed distribution. `algorithm = "random"` comes close. BACH, the GA
+  and basin hopping return on purpose to what they have found, repeat
+  structures more often than chance would, and so look more complete than
+  they are: for them the estimate is indicative.
 
 **Choosing `improvement_threshold`.** The default, `1e-4` eV per cell, is below
 the noise of both engines, so a structure found again with a slightly lower

@@ -130,6 +130,14 @@ class Config:
     # eV per cell: a cycle whose best energy differs from the previous one's
     # by less than this counts as no improvement. 1e-4 is the published rule.
     improvement_threshold:float = 1e-4
+    # Stop also when the low-energy landscape is estimated complete
+    # (cryal/completeness.py): the share of distinct structures seen (chao1)
+    # or the chance the next one is known (good_turing), counted within
+    # completeness_window kJ/mol per molecule of the best. 0: off; the
+    # estimate is logged every cycle either way.
+    stop_completeness:   float = 0.0
+    completeness_estimator: str = "chao1"
+    completeness_window: float = 10.0
     # BACH + GA: the share of each cycle's random (unbiased) structures that
     # is bred instead by the genetic operators of [ga], from the best
     # structures found so far. 0 is BACH as published.
@@ -628,6 +636,9 @@ _SCHEMA = {
         "pool_size":            ("pool_size", _int),
         "max_no_improve_cycles": ("max_no_improve_cycles", _int),
         "improvement_threshold": ("improvement_threshold", _nonneg),
+        "stop_completeness":    ("stop_completeness", _unit),
+        "completeness_estimator": ("completeness_estimator", _choice("chao1", "good_turing")),
+        "completeness_window":  ("completeness_window", _positive),
         "ga_fraction":          ("ga_fraction", _unit),
     },
     "space_groups": {

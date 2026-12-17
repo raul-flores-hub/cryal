@@ -57,6 +57,7 @@ from typing import List, Dict, Optional
 from ase.io import write
 
 from .config import Config, print_config_summary
+from .completeness import assess, log_line, should_stop
 from .utils import (setup_logger, get_molecules_robust,
                     compute_density, cell_params_dict, check_bond_integrity,
                     relaxed_space_groups)
@@ -771,6 +772,14 @@ def run(cfg: Config):
     # Molecule analysis
     mol_size = len(__import__('ase').io.read(cfg.molecule_file))
     logger.info(f"Molecule: {mol_size} atoms/molecule  MW={cfg.mol_weight:.2f} g/mol")
+    # The molecule's bond walk, for the fingerprints that tell structures
+    # apart in the completeness estimate; without it [duplicates] falls back
+    # to density.
+    try:
+        from .genetic import Molecule
+        fp_mol = Molecule.from_file(cfg.molecule_file)
+    except Exception:
+        fp_mol = None
     logger.info(f"Volume range: [{cfg.volume_min():.0f}, {cfg.volume_max():.0f}] Å³")
 
     # The one object that knows how a structure becomes an energy. Built
@@ -917,6 +926,15 @@ def run(cfg: Config):
                     no_improve_count = 0
             best_energy_prev = best_now
 
+            # Completeness (cryal/completeness.py): logged every cycle, and a
+            # second way to stop when active_learning.stop_completeness is set.
+            est = assess(db.records, cfg, fp_mol)
+            logger.info(log_line(est))
+            why = should_stop(est, cfg, cycle)
+            if why:
+                logger.info(f"Completeness criterion met — stopping early ({why})")
+                break
+
             # --- Train GP ---
             if not cfg.use_gp:
                 logger.info("GP disabled (gp.enabled = false) — candidates generated "
@@ -986,7 +1004,7 @@ def run(cfg: Config):
                         f"{r['beta']:>8.1f} {r['volume']:>8.0f} "
                         f"{r['cycle']:>6} {_sg_transition(r):>9}  {r['source']}")
 
-        _save_final_report(db, gp, cfg)
+        _save_final_report(db, gp, cfg, fp_mol)
         logger.info(f"\nResults in: {cfg.output_dir}/")
         logger.info(f"Database:   {cfg.output_dir}/database.json")
         logger.info(f"Best CIF:   {top5[0]['cif_path']}")
@@ -1120,10 +1138,11 @@ def _save_cycle_report(db: CrystalDatabase, cycle: int, output_dir: str):
         json.dump(report, f, indent=2)
 
 
-def _save_final_report(db: CrystalDatabase, gp: GPSurrogate, cfg: Config):
+def _save_final_report(db: CrystalDatabase, gp: GPSurrogate, cfg: Config, mol=None):
     """Save the final JSON report."""
     report = {
         'total_evaluated':  len(db),
+        'completeness':     assess(db.records, cfg, mol) if db.records else None,
         'num_cycles_run':   max(r['cycle'] for r in db.records) if db.records else 0,
         'best_energy':      db.best_energy(),
         'top_10':           db.top_n(10),
