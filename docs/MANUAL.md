@@ -749,6 +749,18 @@ log with PyXtal's reason.
 | `max_rotation` | number ≥ 0 | `45.0` | degrees, largest turn of a molecule |
 | `max_translation` | number ≥ 0 | `1.0` | Å, largest shift of a molecule |
 | `fraction_mutated` | number in (0, 1] | `0.5` | share of the molecules a rotation or translation moves (at least one) |
+| `selection` | `"energy"` or `"niches"` | `"energy"` | how the tournament picks a parent: the lowest energy, or the highest shared fitness (below) |
+| `niche_by` | `"fingerprint"` or `"space_group"` | `"fingerprint"` | with `selection = "niches"`: what makes a niche |
+
+**Niches** (GAtor's fitness sharing: Curtis, Rose and Marom, *Faraday Discuss.*
+2018, doi 10.1039/C8FD00067K). Each parent's fitness is its energy scaled to
+[0, 1] across the population, best = 1, divided by the size of its niche, so a
+packing the search keeps finding breeds less. With `niche_by = "fingerprint"`
+the niches are clusters of the population by fingerprint distance, found by
+affinity propagation as in GAtor; with `"space_group"`, the relaxed space group
+at 0.1 Å (`space_group_relaxed`). A parent whose fingerprint or group is
+unknown is a niche of its own. Each generation's log gives the niches' sizes.
+Whether niching helps a search has not been measured in CrYAL yet.
 
 ### `[duplicates]` — the GA, BACH + GA, basin hopping, PSO, CMA-ES and `tools/distinct_minima.py`
 

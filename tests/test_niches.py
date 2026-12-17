@@ -61,5 +61,36 @@ class TestNiches(unittest.TestCase):
             load_config(p)
 
 
+class TestAGaRunWithFingerprintNiches(unittest.TestCase):
+    """The fingerprint path end to end: affinity propagation on real structures."""
+
+    def test_each_generation_reports_its_niches(self):
+        import logging, os, shutil, tempfile
+        from ase.io import write
+        from cryal.genetic import GeneticSearch
+        from cryal.search import run_search
+        from tests.test_genetic import BENZENE, CENTRES, SKEWED, crystal, run_config
+        tmp = tempfile.mkdtemp(prefix="cryal_niches_")
+        try:
+            lg = logging.getLogger("cryal")
+            for h in list(lg.handlers):
+                lg.removeHandler(h); h.close()
+            ref = os.path.join(tmp, "ref.cif")
+            write(ref, crystal(BENZENE, SKEWED, CENTRES, np.random.default_rng(1)))
+            cfg = run_config(os.path.join(tmp, "run"), algorithm="ga", Z=4,
+                             energy_backend="oracle", oracle_reference=ref,
+                             check_molecular_integrity=False, ga_selection="niches",
+                             num_cycles=2, initial_structures=8, structures_per_cycle=6,
+                             _volume_min_computed=4 * 78.11 / 0.602214076 / 1.6,
+                             _volume_max_computed=4 * 78.11 / 0.602214076 / 0.8)
+            run_search(cfg, GeneticSearch())
+            with open(os.path.join(cfg.output_dir, "cryal.log")) as f:
+                lines = [ln for ln in f if "GA niches (fingerprint)" in ln]
+            self.assertEqual(len(lines), 2, lines)          # one per generation
+            self.assertNotIn("did not converge", "".join(lines))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
