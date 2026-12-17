@@ -555,6 +555,26 @@ nvalchemi, once in 27. Keep one engine for a whole search. Not available with
 | `improvement_threshold` | number ≥ 0 | `1e-4` | eV per cell: a cycle whose best energy is within this of the previous cycle's counts as no improvement. `1e-4` is the published rule; a resumed run replays the rule with the value in the input |
 | `ga_fraction` | number in [0, 1] | `0.0` | BACH only: share of the random part bred by the GA (§4.2) |
 
+**Choosing `improvement_threshold`.** The default, `1e-4` eV per cell, is below
+the noise of both engines, so a structure found again with a slightly lower
+energy resets the count of cycles without improvement. The noise differs by
+engine:
+- **`lammps_mace`.** The full protocol is not deterministic (its MD stage), and
+  the same basin comes back a few meV per cell apart. In 24 benchmark searches,
+  more than half of the resets were the same structure found again, less than
+  0.1 kJ/mol per molecule lower. A threshold of **1–5 meV per cell** would have
+  saved 15–20 % of the relaxations and lost nothing.
+- **`nvalchemi`.** It converges more finely: such resets were rare (4 of 24). In
+  one search, a reset caused by noise kept the search alive for the cycle that
+  then found a real improvement and the experimental structure. Any threshold
+  of 1 meV per cell or more would have stopped it a cycle earlier. Keep the
+  default unless the budget matters more.
+
+A larger threshold only ever stops a search earlier. With 3 cycles of patience
+the rule is already close to the limit: a real improvement sometimes comes
+right after 3 cycles without one. Raising the threshold therefore trades cost
+for that risk.
+
 ### `[space_groups]`
 
 | key | type | default | meaning |
