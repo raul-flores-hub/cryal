@@ -109,6 +109,12 @@ class Config:
     nva_max_steps:       int   = 10000       # L-BFGS steps
     nva_timeout:         int   = 0           # s per batch; 0 = no limit
 
+    # --- BACKEND: oracle ---
+    # Scores a structure by its fingerprint distance to a reference, to test
+    # searches without an energy model (cryal/backends/oracle.py).
+    oracle_reference:    str   = ""
+    oracle_scale:        float = 1.0         # eV per unit of distance (0..1)
+
     # --- RELAXATION LEVELS ---
     # [[level]] tables, in the order written: each a whole backend
     # configuration, {"name": str, "set": {Config field: value}} with every
@@ -584,6 +590,10 @@ _SCHEMA = {
         "max_steps":            ("nva_max_steps", _positive_int),
         "timeout":              ("nva_timeout", _positive_int_or_zero),
     },
+    "backend.oracle": {
+        "reference":            ("oracle_reference", _str),
+        "scale":                ("oracle_scale", _positive),
+    },
     # In-process relaxation, shared by the ase and uma engines.
     "relaxation": {
         "optimizer":            ("ase_optimizer", _str),
@@ -763,12 +773,12 @@ def _apply(doc: dict, cfg: Config, prefix: str = "") -> None:
 
 #: The sections whose keys configure a backend. A level sets all of them.
 _BACKEND_SECTIONS = ("backend", "backend.lammps", "backend.ase", "backend.uma",
-                     "backend.nvalchemi", "relaxation")
+                     "backend.nvalchemi", "backend.oracle", "relaxation")
 
 #: [level.<table>] -> the section whose keys it takes.
 _LEVEL_TABLES = {"lammps": "backend.lammps", "ase": "backend.ase",
                  "uma": "backend.uma", "nvalchemi": "backend.nvalchemi",
-                 "relaxation": "relaxation"}
+                 "oracle": "backend.oracle", "relaxation": "relaxation"}
 
 
 def _backend_fields():

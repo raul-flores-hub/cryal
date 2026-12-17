@@ -90,6 +90,7 @@ from . import ase_calculator  # noqa: E402,F401
 from . import uma           # noqa: E402,F401
 from . import nvalchemi     # noqa: E402,F401
 from . import levels        # noqa: E402,F401
+from . import oracle        # noqa: E402,F401
 
 __all__ = ["EnergyBackend", "get_reference_bonds", "check_molecular_integrity",
            "register", "available_backends", "backend_class", "get_backend",

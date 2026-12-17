@@ -454,7 +454,7 @@ key is left out. Where the shipped `cryal.toml` sets something else, it says
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `engine` | string | `"lammps_mace"` | `"lammps_mace"` (external LAMMPS with MACE-OFF23, the published run), `"ase"` (any ASE calculator, in process), `"uma"` (Meta's UMA, in process), `"nvalchemi"` (NVIDIA ALCHEMI Toolkit, batches on one GPU, in its own environment) |
+| `engine` | string | `"lammps_mace"` | `"lammps_mace"` (external LAMMPS with MACE-OFF23, the published run), `"ase"` (any ASE calculator, in process), `"uma"` (Meta's UMA, in process), `"nvalchemi"` (NVIDIA ALCHEMI Toolkit, batches on one GPU, in its own environment), `"oracle"` (no energy: the distance to a known structure, to test searches; below) |
 | `energy_sanity_max` | number or `false` | `-100.0` | total energies (eV per cell) above this count as a failed relaxation; `false` switches the check off. Calibrated for MACE-OFF: another potential's zero of energy may need another value |
 
 Energies from different engines or potentials are not comparable: never merge
@@ -533,6 +533,33 @@ nvalchemi, once in 27. Keep one engine for a whole search. Not available with
 | `fmax` | number > 0 | `0.001` | eV/Å, L-BFGS stops when the largest force is below this |
 | `max_steps` | integer ≥ 1 | `10000` | L-BFGS steps; a structure that does not reach `fmax` is kept, and the log counts them |
 | `timeout` | integer ≥ 0 | `0` | seconds for one batch; `0` = no limit |
+
+### `[backend.oracle]` — read when `engine = "oracle"`
+
+A bench for searches, not a way to predict crystals. It relaxes nothing: a
+structure's "energy" is its fingerprint distance (Oganov–Valle, intermolecular,
+0 to 1; `cryal/fingerprint.py`) to a reference structure, times `scale`. A
+search told how far it is from the answer can be compared with another on how
+fast it gets there, without paying for an energy model and without the model's
+errors deciding the outcome (the "oracle" fitness of GAmuza: Kadan et al.,
+*J. Chem. Theory Comput.* 2023, doi 10.1021/acs.jctc.3c00853).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `reference` | string | (required) | the structure to score against, any atom order (it is reordered molecule by molecule at start) |
+| `scale` | number | `1.0` | eV per unit of distance |
+
+- **Use the reference minimized with the model the search relaxes with.** The
+  fingerprint moves with density, and a room-temperature structure is ~8 % less
+  dense than the same packing at 0 K. On the benchmark's anthracene search, the
+  score told the experimental packing from the rest with an AUC of 0.63 against
+  the room-temperature CIF, and of 0.995 against that CIF minimized with
+  MACE-OFF23 small.
+- Alone, the bench is geometric: structures are scored as generated or bred,
+  unrelaxed. As the last level of a `[[level]]` chain it scores the minimum
+  the levels before it reached.
+- Set `energy_sanity_max = false` (or at least `scale`): the scores are
+  positive, and the default bound would reject them all.
 
 ### `[relaxation]` — read by the `ase` and `uma` engines
 
