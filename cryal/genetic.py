@@ -817,6 +817,17 @@ def breed(population: List[Dict], genomes: Dict[int, Genome], n: int,
         sizes = sorted(np.bincount(labels).tolist(), reverse=True)
         logger.info(f"  GA niches ({cfg.ga_niche_by}): {len(sizes)} over "
                     f"{len(population)} parents, sizes {sizes}")
+    sym: Dict[int, object] = {}
+    if cfg.ga_keep_symmetry:
+        from .ga_symmetry import symmetric_parent
+        for r in population:
+            try:
+                sym[r['id']] = symmetric_parent(read(r['cif_path']), mol, cfg.Z)
+            except Exception:
+                sym[r['id']] = None
+        logger.info(f"  GA symmetric parents: {sum(v is not None for v in sym.values())}"
+                    f"/{len(population)} (Z' = 1, general position, at 0.1 Å); the "
+                    "others breed with the P1 operators")
     out: List[Dict] = []
     failures: Dict[str, Dict[str, int]] = {}
     for op in ("crossover", "strain", "rotation", "translation"):
@@ -829,16 +840,29 @@ def breed(population: List[Dict], genomes: Dict[int, Genome], n: int,
             if op == "crossover":
                 pb = tournament(population, k, rng, exclude=pa, score=score)
                 parents.append(pb['id'])
-                child = crossover(genomes[pa['id']], genomes[pb['id']], rng)
-            elif op == "strain":
-                child = strain(genomes[pa['id']], cfg.ga_strain_sigma, rng)
-            elif op == "rotation":
-                child = rotate(genomes[pa['id']], cfg.ga_fraction_mutated,
-                               cfg.ga_max_rotation, rng)
-            else:
-                child = translate(genomes[pa['id']], cfg.ga_fraction_mutated,
-                                  cfg.ga_max_translation, rng)
-            if child is None:
+            # The symmetric operator when every parent has a SymGenome; the P1
+            # one otherwise. Without keep_symmetry nothing here draws from rng,
+            # so a run without it breeds exactly as before the option existed.
+            source, group = f'ga_{op}', None
+            sym_child = _symmetric_child(op, [sym.get(p) for p in parents], cfg, rng)
+            child = None
+            if sym_child is None:
+                if op == "crossover":
+                    child = crossover(genomes[pa['id']], genomes[pb['id']], rng)
+                elif op == "strain":
+                    child = strain(genomes[pa['id']], cfg.ga_strain_sigma, rng)
+                elif op == "rotation":
+                    child = rotate(genomes[pa['id']], cfg.ga_fraction_mutated,
+                                   cfg.ga_max_rotation, rng)
+                else:
+                    child = translate(genomes[pa['id']], cfg.ga_fraction_mutated,
+                                      cfg.ga_max_translation, rng)
+            if sym_child is not None:
+                from .ga_symmetry import realize_symmetric
+                atoms, why = realize_symmetric(sym_child, mol, cfg)
+                source, group = f'ga_{op}_sym', sym_child.space_group
+                why = f"sym_{why}" if why else why
+            elif child is None:
                 why = "one-sided cut"
                 atoms = None
             else:
@@ -847,8 +871,8 @@ def breed(population: List[Dict], genomes: Dict[int, Genome], n: int,
                 f = failures.setdefault(op, {})
                 f[why] = f.get(why, 0) + 1
                 continue
-            out.append({'atoms': atoms, 'space_group': None,
-                        'source': f'ga_{op}', 'parents': parents})
+            out.append({'atoms': atoms, 'space_group': group,
+                        'source': source, 'parents': parents})
             made += 1
         if made < counts[op]:
             why = ", ".join(f"{r} x{c}" for r, c in failures.get(op, {}).items())
@@ -867,6 +891,21 @@ def breed(population: List[Dict], genomes: Dict[int, Genome], n: int,
     logger.info("  GA offspring: " + "  ".join(f"{op} {made[op]}/{counts[op]}"
                                               for op in GA_OPERATORS if counts[op]))
     return out
+
+
+def _symmetric_child(op: str, parents: List, cfg: Config, rng):
+    """The symmetric version of `op` on these parents' SymGenomes, or None
+    when one of them has none, or (crossover) their operations differ."""
+    if not cfg.ga_keep_symmetry or any(p is None for p in parents):
+        return None
+    from . import ga_symmetry as S
+    if op == "crossover":
+        return S.sym_crossover(parents[0], parents[1], rng)
+    if op == "strain":
+        return S.sym_strain(parents[0], cfg.ga_strain_sigma, rng)
+    if op == "rotation":
+        return S.sym_rotate(parents[0], cfg.ga_max_rotation, rng)
+    return S.sym_translate(parents[0], cfg.ga_max_translation, rng)
 
 
 def bach_children(records: List[Dict], n: int, mol: Molecule, cfg: Config,
@@ -925,6 +964,7 @@ class GeneticSearch(Strategy):
             'fraction_mutated':  cfg.ga_fraction_mutated,
             'selection':         cfg.ga_selection,
             'niche_by':          cfg.ga_niche_by if cfg.ga_selection == "niches" else None,
+            'keep_symmetry':     cfg.ga_keep_symmetry,
             'duplicates':        duplicate_settings(cfg),
         }
 

@@ -208,6 +208,10 @@ class Config:
     # as GAtor) or by relaxed space group (ParetoCSP2's group diversity).
     ga_selection:        str   = "energy"
     ga_niche_by:         str   = "fingerprint"
+    # Operators that keep the parent's space group (cryal/ga_symmetry.py):
+    # for parents with Z' = 1 in a general position; the others keep the P1
+    # operators.
+    ga_keep_symmetry:    bool  = False
 
     # --- DUPLICATES ---
     # When two relaxed structures are the same minimum: energies per molecule
@@ -658,6 +662,7 @@ _SCHEMA = {
         "fraction_mutated":     ("ga_fraction_mutated", _fraction),
         "selection":            ("ga_selection", _choice("energy", "niches")),
         "niche_by":             ("ga_niche_by", _choice("fingerprint", "space_group")),
+        "keep_symmetry":        ("ga_keep_symmetry", _bool),
     },
     "duplicates": {
         "energy":               ("dup_energy", _nonneg),
@@ -924,10 +929,13 @@ def load_config(filepath: str = "cryal.toml") -> Config:
                              "immigrants alone would only be more random "
                              "structures")
 
-    if cfg.ga_selection != "energy" and cfg.algorithm != "ga" and cfg.ga_fraction <= 0:
-        raise ValueError(f'ga.selection = "{cfg.ga_selection}" chooses the GA\'s parents, and '
-                         f'this run breeds none (general.algorithm = "{cfg.algorithm}", '
-                         "active_learning.ga_fraction = 0)")
+    breeds = cfg.algorithm == "ga" or cfg.ga_fraction > 0
+    for key, set_ in (("selection", cfg.ga_selection != "energy"),
+                      ("keep_symmetry", cfg.ga_keep_symmetry)):
+        if set_ and not breeds:
+            raise ValueError(f"ga.{key} applies to the GA's children, and this run "
+                             f'breeds none (general.algorithm = "{cfg.algorithm}", '
+                             "active_learning.ga_fraction = 0)")
 
     if cfg.beta_distribution == "triangular" and cfg.beta_mode is None:
         warnings.warn("monoclinic_beta.distribution = triangular requires "

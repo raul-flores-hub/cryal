@@ -751,6 +751,7 @@ log with PyXtal's reason.
 | `fraction_mutated` | number in (0, 1] | `0.5` | share of the molecules a rotation or translation moves (at least one) |
 | `selection` | `"energy"` or `"niches"` | `"energy"` | how the tournament picks a parent: the lowest energy, or the highest shared fitness (below) |
 | `niche_by` | `"fingerprint"` or `"space_group"` | `"fingerprint"` | with `selection = "niches"`: what makes a niche |
+| `keep_symmetry` | boolean | `false` | operators that keep the parent's space group (below) |
 
 **Niches** (GAtor's fitness sharing: Curtis, Rose and Marom, *Faraday Discuss.*
 2018, doi 10.1039/C8FD00067K). Each parent's fitness is its energy scaled to
@@ -761,6 +762,25 @@ affinity propagation as in GAtor; with `"space_group"`, the relaxed space group
 at 0.1 Å (`space_group_relaxed`). A parent whose fingerprint or group is
 unknown is a niche of its own. Each generation's log gives the niches' sizes.
 Whether niching helps a search has not been measured in CrYAL yet.
+
+**Operators that keep the space group** (`keep_symmetry = true`; GAmuza: Kadan
+et al., *J. Chem. Theory Comput.* 2023, doi 10.1021/acs.jctc.3c00853). The
+default operators work on all Z molecules and write the child in P1. With this
+option, a parent whose relaxed structure has one independent molecule in a
+general position (Z' = 1: spglib finds, at 0.1 Å, exactly Z operations, and
+they rebuild every molecule of the parent within 0.3 Å) is bred through that
+molecule: rotation and translation move it, strain deforms the cell averaged
+over the group's operations, crossover (two parents of the same group and the
+same point operations) blends the cells and takes the molecule's orientation
+from one parent and its position from the other. The rest of the cell is
+rebuilt by the group, so the child has exactly the parent's group; it is
+recorded as `ga_<operator>_sym`, with that group as its `space_group`.
+Contacts are relieved only by expanding the cell isotropically, which keeps
+the symmetry. A parent outside that case (a molecule on a special position,
+Z' < 1, or a structure whose symmetry was lost) breeds with the default P1
+operators, recorded as `ga_<operator>`; each generation's log says how many
+parents qualified. The relaxation that follows is free: it may lower the
+symmetry. Whether this helps a search has not been measured in CrYAL yet.
 
 ### `[duplicates]` — the GA, BACH + GA, basin hopping, PSO, CMA-ES and `tools/distinct_minima.py`
 
