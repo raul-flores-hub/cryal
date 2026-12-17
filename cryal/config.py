@@ -200,6 +200,14 @@ class Config:
     ga_max_rotation:     float = 45.0    # degrees
     ga_max_translation:  float = 1.0     # Å
     ga_fraction_mutated: float = 0.5     # of the molecules, in rotation/translation
+    # How parents are chosen. "energy": the tournament takes the lowest energy.
+    # "niches": GAtor's fitness sharing (Curtis, Rose and Marom, Faraday
+    # Discuss. 2018): the population is clustered, and a structure's fitness
+    # is divided by the size of its cluster, so a packing found many times
+    # breeds less. ga_niche_by: cluster by fingerprint (affinity propagation,
+    # as GAtor) or by relaxed space group (ParetoCSP2's group diversity).
+    ga_selection:        str   = "energy"
+    ga_niche_by:         str   = "fingerprint"
 
     # --- DUPLICATES ---
     # When two relaxed structures are the same minimum: energies per molecule
@@ -648,6 +656,8 @@ _SCHEMA = {
         "max_rotation":         ("ga_max_rotation", _nonneg),
         "max_translation":      ("ga_max_translation", _nonneg),
         "fraction_mutated":     ("ga_fraction_mutated", _fraction),
+        "selection":            ("ga_selection", _choice("energy", "niches")),
+        "niche_by":             ("ga_niche_by", _choice("fingerprint", "space_group")),
     },
     "duplicates": {
         "energy":               ("dup_energy", _nonneg),
@@ -913,6 +923,11 @@ def load_config(filepath: str = "cryal.toml") -> Config:
                              "no weight to " + ", ".join(GA_BREEDING) + "; "
                              "immigrants alone would only be more random "
                              "structures")
+
+    if cfg.ga_selection != "energy" and cfg.algorithm != "ga" and cfg.ga_fraction <= 0:
+        raise ValueError(f'ga.selection = "{cfg.ga_selection}" chooses the GA\'s parents, and '
+                         f'this run breeds none (general.algorithm = "{cfg.algorithm}", '
+                         "active_learning.ga_fraction = 0)")
 
     if cfg.beta_distribution == "triangular" and cfg.beta_mode is None:
         warnings.warn("monoclinic_beta.distribution = triangular requires "

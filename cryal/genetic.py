@@ -85,6 +85,17 @@ from becoming twenty parents, and two polymorphs that happen to share an
 energy and a density from becoming one. Parents are drawn by tournament. Because the
 population is a function of the database alone, a resumed run continues
 from exactly where an uninterrupted one would have been.
+
+The tournament takes the lowest energy (ga.selection = "energy"), or, with
+ga.selection = "niches", the highest shared fitness: GAtor's niching (Curtis,
+Rose and Marom, Faraday Discuss. 2018, doi 10.1039/C8FD00067K). Each parent's fitness is its
+energy scaled to [0, 1] across the population, best = 1, divided by the size
+of its niche. The niches are clusters of the population by fingerprint
+distance, found by affinity propagation as in GAtor (which recommends an RDF
+of intermolecular contacts, close to this fingerprint), or the population's
+relaxed space groups (ga.niche_by = "space_group"). A packing the search keeps
+finding then breeds less, against the genetic drift that GAtor saw trap its
+energy-driven runs in one family of structures.
 """
 
 from dataclasses import dataclass
@@ -658,11 +669,82 @@ def distinct_lowest(records: List[Dict], size: int, cfg: Config,
 
 
 def tournament(population: List[Dict], k: int, rng: np.random.Generator,
-               exclude: Optional[Dict] = None) -> Dict:
-    """The lowest-energy of k members drawn without replacement."""
+               exclude: Optional[Dict] = None,
+               score: Optional[Dict[int, float]] = None) -> Dict:
+    """
+    The best of k members drawn without replacement: the lowest energy, or,
+    given `score` (record id -> shared fitness), the highest score.
+    """
     pool = [r for r in population if r is not exclude] or population
     picks = rng.choice(len(pool), min(k, len(pool)), replace=False)
-    return min((pool[i] for i in picks), key=lambda r: r['energy'])
+    if score is None:
+        return min((pool[i] for i in picks), key=lambda r: r['energy'])
+    return max((pool[i] for i in picks), key=lambda r: (score[r['id']], -r['energy']))
+
+
+def niche_labels(population: List[Dict], cfg: Config, mol: Optional["Molecule"],
+                 logger=None) -> List[int]:
+    """
+    The niche of each member of the population, as small integers.
+
+    By fingerprint: affinity propagation on the negative fingerprint distances,
+    with scikit-learn's defaults (preference: the median similarity) and a fixed
+    random_state, so a resumed run makes the same niches. By space group: the
+    relaxed group at 0.1 Å (space_group_relaxed). A member whose fingerprint or
+    group is unknown is a niche of its own, and so is everyone if affinity
+    propagation does not converge (then the selection is the plain energy one).
+    """
+    n = len(population)
+    if n < 2:
+        return [0] * n
+    if cfg.ga_niche_by == "space_group":
+        index: Dict = {}
+        keys = [((r.get('space_group_relaxed') or {}).get('0.1'), r['id']) for r in population]
+        return [index.setdefault(g if g is not None else ('alone', i), len(index))
+                for g, i in keys]
+    fps = [record_fingerprint(r, mol) if mol is not None else None for r in population]
+    known = [i for i, f in enumerate(fps) if f is not None]
+    labels = [-1] * n
+    if len(known) >= 2:
+        from sklearn.cluster import AffinityPropagation
+        from .fingerprint import distance
+        D = np.zeros((len(known), len(known)))
+        for a in range(len(known)):
+            for b in range(a + 1, len(known)):
+                D[a, b] = D[b, a] = distance(fps[known[a]], fps[known[b]])
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ap = AffinityPropagation(affinity="precomputed", random_state=0).fit(-D)
+        if (ap.labels_ < 0).any():
+            if logger:
+                logger.warning("  GA niches: affinity propagation did not converge; "
+                               "parents chosen by energy this generation")
+        else:
+            for i, lab in zip(known, ap.labels_):
+                labels[i] = int(lab)
+    nxt = max(labels) + 1
+    for i in range(n):
+        if labels[i] < 0:
+            labels[i], nxt = nxt, nxt + 1
+    return labels
+
+
+def shared_fitness(population: List[Dict], labels: List[int]) -> Dict[int, float]:
+    """
+    GAtor's shared fitness, by record id: (E_max - E) / (E_max - E_min) over
+    the population, divided by the size of the member's niche, then scaled so
+    that the best is 1.
+    """
+    E = np.array([r['energy'] for r in population], float)
+    span = E.max() - E.min()
+    f = (E.max() - E) / span if span > 0 else np.ones_like(E)
+    sizes = np.bincount(np.asarray(labels))
+    shared = f / sizes[np.asarray(labels)]
+    top = shared.max()
+    if top > 0:
+        shared = shared / top
+    return {r['id']: float(s) for r, s in zip(population, shared)}
 
 
 def allocate(n: int, weights: Dict[str, float]) -> Dict[str, int]:
@@ -728,6 +810,13 @@ def breed(population: List[Dict], genomes: Dict[int, Genome], n: int,
         logger.info("  GA: one distinct parent — crossover slots go to mutation")
 
     k = cfg.ga_tournament_size
+    score = None
+    if cfg.ga_selection == "niches" and len(population) >= 2:
+        labels = niche_labels(population, cfg, mol, logger)
+        score = shared_fitness(population, labels)
+        sizes = sorted(np.bincount(labels).tolist(), reverse=True)
+        logger.info(f"  GA niches ({cfg.ga_niche_by}): {len(sizes)} over "
+                    f"{len(population)} parents, sizes {sizes}")
     out: List[Dict] = []
     failures: Dict[str, Dict[str, int]] = {}
     for op in ("crossover", "strain", "rotation", "translation"):
@@ -735,10 +824,10 @@ def breed(population: List[Dict], genomes: Dict[int, Genome], n: int,
         for _ in range(counts[op] * MAX_ATTEMPTS):
             if made >= counts[op]:
                 break
-            pa = tournament(population, k, rng)
+            pa = tournament(population, k, rng, score=score)
             parents = [pa['id']]
             if op == "crossover":
-                pb = tournament(population, k, rng, exclude=pa)
+                pb = tournament(population, k, rng, exclude=pa, score=score)
                 parents.append(pb['id'])
                 child = crossover(genomes[pa['id']], genomes[pb['id']], rng)
             elif op == "strain":
@@ -834,6 +923,8 @@ class GeneticSearch(Strategy):
             'max_rotation':      cfg.ga_max_rotation,
             'max_translation':   cfg.ga_max_translation,
             'fraction_mutated':  cfg.ga_fraction_mutated,
+            'selection':         cfg.ga_selection,
+            'niche_by':          cfg.ga_niche_by if cfg.ga_selection == "niches" else None,
             'duplicates':        duplicate_settings(cfg),
         }
 
