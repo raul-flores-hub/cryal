@@ -684,7 +684,8 @@ def _evaluate_batch_parallel(plan: CyclePlan, cfg, ref_bonds, mol_size: int,
         relaxed, energy, reason = plan.result(i)
         logger.info(f"  {step_name}  source={s.get('source','?')}  "
                     f"SG={s.get('space_group','?')}")
-        if _record_result(s, relaxed, energy, cfg, cycle, step_name, db, logger):
+        if _record_result(s, relaxed, energy, cfg, cycle, step_name, db, logger,
+                          reason=reason):
             n_ok += 1
 
     rate = elapsed / len(tasks) if tasks else 0.0

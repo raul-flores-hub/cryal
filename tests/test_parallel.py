@@ -848,5 +848,47 @@ class TestInputKeysAreRead(unittest.TestCase):
             os.chdir(cwd)
 
 
+class TestAParallelRejectionKeepsItsReason(unittest.TestCase):
+    """Found in a real parallel run (2026-12-17): a candidate rejected on a slot was
+    logged as "FAILED (relaxation or integrity)", though the slot had said why.
+    The serial and batched paths pass the reason on; the parallel one did not."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cryal_par_reason_")
+        self.logger = quiet_logger()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_the_slots_reason_reaches_the_candidates_line(self):
+        from cryal.active_learning import CrystalDatabase, _evaluate_batch
+        backend = RecordingBackend(fail_on={"cycle000_struct00001"})
+        original = backend.evaluate
+
+        def evaluate(atoms, step_dir, ref_bonds, mol_size, logger=None):
+            out = original(atoms, step_dir, ref_bonds, mol_size, logger)
+            if out[0] is None:
+                backend.note_rejection("lmp exited 1 (tilted box)")
+            return out
+        backend.evaluate = evaluate
+        cfg = Config(use_parallel=True, parallel_local_slots=2, output_dir=self.tmp,
+                     Z=2, mol_weight=24.0)
+        pool = WorkerPool(cfg, backend, self.logger).start()
+        db = CrystalDatabase(os.path.join(self.tmp, "database.json"),
+                             os.path.join(self.tmp, "structures"))
+        logger = logging.getLogger("cryal.test.gpus.reason")
+        logger.propagate = False
+        structs = [{"atoms": structure(i), "source": "test", "space_group": 2}
+                   for i in range(2)]
+        with self.assertLogs(logger, level=logging.INFO) as caught:
+            kept = _evaluate_batch(structs, cfg, backend, 0, 0, [], 4, db, logger,
+                                   pool=pool)
+        self.assertEqual(kept, 1)
+        failed = [o for o in caught.output if "FAILED" in o]
+        self.assertEqual(len(failed), 1, caught.output)
+        self.assertIn("rejected on local#", failed[0])
+        self.assertIn("lmp exited 1 (tilted box)", failed[0])
+
+
 if __name__ == "__main__":
     unittest.main()
