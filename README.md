@@ -189,6 +189,7 @@ backends, distributed relaxations and the alternative searches; a 1.1.0
 | `cryal/gp_model.py` | GP surrogate and Expected-Improvement acquisition |
 | `cryal/sg_kernel.py` | hierarchical space-group kernel (group, Bravais lattice, crystal family; optional point group and centrosymmetry); not yet used by the GP |
 | `tools/distinct_minima.py` | how many distinct minima a finished run found, and the fingerprint threshold |
+| `tools/compack_like.py` | are two structures the same packing: the comparison of the article's benchmark (20 of 20 molecules, RMSD ≤ 0.8 Å) |
 | `tools/sg_kernel_cv.py` | cross-validation on finished runs that chooses the space-group kernel, by a protocol fixed in its docstring |
 | `cryal/active_learning.py` | the active-learning loop |
 | `cryal/search.py` | the loop shared by the searches other than BACH; pure random search |

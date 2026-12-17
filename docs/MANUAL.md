@@ -426,6 +426,15 @@ contributed (`biased`, `random`, `perturb`, `seed`, each GA operator, `hop`,
 `pso`, `cmaes`) and which one found a new best; `final_report.json` keeps the
 totals under `source_stats`.
 
+When the answer is known (a benchmark molecule), two more tools say whether a
+search found it, and how fast. `tools/compack_like.py A.cif B.cif` is the
+article's comparison: a reimplementation of COMPACK's 20-molecule cluster test,
+and the two structures count as the same packing when all 20 molecules match
+and their RMSD is at most 0.8 Å, both minimized with the same model. And
+`engine = "oracle"` (`[backend.oracle]`) replaces the energy with the
+fingerprint distance to the known structure, so searches can be compared on how
+fast they approach it without paying for, or depending on, an energy model.
+
 Two cautions. Change only the algorithm between runs, or the comparison
 measures something else. And a fixed `random_seed` does not make two runs
 replicas (§8): compare several runs per algorithm, not one.
