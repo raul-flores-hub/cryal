@@ -801,7 +801,23 @@ Everything goes to `general.output_dir`:
 
 Every record has `id`, `cycle`, `source`, `space_group`, `energy` (eV per
 cell), `density`, `volume`, `a`, `b`, `c`, `alpha`, `beta`, `gamma`, `cif_path`,
-and `n_chpi`. Records made by the other searches add:
+`n_chpi` and `space_group_relaxed`.
+
+`space_group` is the group the candidate was **generated** in (`null` for
+seeds, perturbations and the other searches' candidates).
+`space_group_relaxed` is the group spglib finds in the **relaxed** structure,
+at three tolerances: `{"0.01": n, "0.1": n, "0.2": n}` (Å; `null` where spglib
+finds none). The two often differ: relaxation lowers or raises the symmetry,
+and with a fixed Z a group that forces molecules onto special positions is
+seldom kept. Start from the 0.1 Å reading, and look at the other two before
+trusting it: an annealed structure keeps a residue of its generation group
+that a loose tolerance can mistake for that group, and a tight one misses
+symmetry the relaxation left only approximately exact. Only `space_group`
+steers the search; `space_group_relaxed` is a description of the result. The
+final summary in the log shows both, as `generated→relaxed` at 0.1 Å. Databases
+written before this field existed lack it, and are read as before.
+
+Records made by the other searches add:
 
 | key | written by | meaning |
 |---|---|---|

@@ -162,8 +162,10 @@ class TestDependencies(unittest.TestCase):
         #
         # RDKit used to be in this list and should not have been: it is not a
         # heavy engine dependency but the CH-pi optimizer's, and that optimizer
-        # is on by default, so leaving it undeclared meant a clean
-        # `pip install cryal` raised ImportError on the shipped cryal.toml.
+        # was on by default then, so leaving it undeclared meant a clean
+        # `pip install cryal` raised ImportError on the shipped configuration.
+        # (It is off by default now, but `cryal convert` turns it on for an old
+        # input that omitted the key, so RDKit stays declared.)
         for name in ("torch", "mace-torch", "pymatgen"):
             self.assertNotIn(name, self.declared)
 

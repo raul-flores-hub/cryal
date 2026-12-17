@@ -50,10 +50,16 @@ dependencies = [
     "scikit-learn>=1.3",
     "ase>=3.22",
     "pyxtal>=0.6",
-    # The CH-pi optimizer is RDKit's, and useChPiOptimizer defaults to true, so
-    # this is a dependency of the shipped configuration and not of an option.
+    # RDKit is the CH-pi optimizer's. The optimizer is off by default
+    # ([chpi] enabled = false), but `cryal convert` turns it on for an old
+    # INPUT.txt that left the key out, since that is what the input meant, so
+    # a converted input needs RDKit without anyone having asked for it.
     # 2022.09 is where rdDetermineBonds arrived, which is the call it makes.
     "rdkit>=2022.9",
+    # Reads the space group of every relaxed structure into the database.
+    # pyxtal already requires spglib>=2.5, so this adds no install; it is
+    # declared because CrYAL now imports it directly.
+    "spglib>=2.5",
 ]
 
 [project.scripts]

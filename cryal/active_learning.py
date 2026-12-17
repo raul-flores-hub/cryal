@@ -58,7 +58,8 @@ from ase.io import write
 
 from .config import Config, print_config_summary
 from .utils import (setup_logger, get_molecules_robust,
-                    compute_density, cell_params_dict, check_bond_integrity)
+                    compute_density, cell_params_dict, check_bond_integrity,
+                    relaxed_space_groups)
 from .structure_gen import generate_structures, load_seeds
 from .backends import get_backend, get_reference_bonds
 from .parallel import atoms_from_dict, atoms_to_dict, build_pool
@@ -80,7 +81,7 @@ class CrystalDatabase:
     In-memory + on-disk database of evaluated crystal structures.
 
     Each record:
-      id, cycle, source, space_group,
+      id, cycle, source, space_group, space_group_relaxed,
       a, b, c, alpha, beta, gamma, volume, density,
       energy, n_chpi_contacts (optional),
       cif_path
@@ -418,7 +419,11 @@ def _record_result(s, relaxed, energy, cfg, cycle: int, step_name: str,
         'id':           rec_id,
         'cycle':        cycle,
         'source':       s.get('source', 'unknown'),
+        # The group the candidate was generated in (None outside the
+        # generator), and the groups spglib finds once it has relaxed, by
+        # tolerance. The two often differ; only the first steers the search.
         'space_group':  s.get('space_group'),
+        'space_group_relaxed': relaxed_space_groups(relaxed),
         'n_chpi':       s.get('n_chpi_contacts', None),
         'energy':       round(energy, 6),
         'density':      round(rho, 4),
@@ -451,6 +456,16 @@ def _record_result(s, relaxed, energy, cfg, cycle: int, step_name: str,
     logger.info(f"    → E={energy:.4f} eV  rho={rho:.3f} g/cm³  "
                 f"beta={cp['beta']:.1f}°  V={cp['volume']:.0f} Å³")
     return True
+
+
+def _sg_transition(record: Dict) -> str:
+    """'14→14': generated group → relaxed group at 0.1 Å ('—' where unknown).
+
+    A record from before space_group_relaxed existed shows only the first.
+    """
+    gen = record.get('space_group')
+    rel = (record.get('space_group_relaxed') or {}).get('0.1')
+    return f"{gen if gen is not None else '—'}→{rel if rel is not None else '—'}"
 
 
 def _evaluate_batch(struct_list, cfg, backend, cycle: int, batch_start: int,
@@ -914,11 +929,11 @@ def run(cfg: Config):
         top5 = db.top_n(5)
         logger.info("Top 5 structures by energy:")
         logger.info(f"  {'#':>3} {'E(eV)':>14} {'rho':>8} {'beta':>8} "
-                    f"{'V':>8} {'cycle':>6} source")
+                    f"{'V':>8} {'cycle':>6} {'SG':>9}  source")
         for rank, r in enumerate(top5, 1):
             logger.info(f"  {rank:>3} {r['energy']:>14.4f} {r['density']:>8.3f} "
                         f"{r['beta']:>8.1f} {r['volume']:>8.0f} "
-                        f"{r['cycle']:>6}  {r['source']}")
+                        f"{r['cycle']:>6} {_sg_transition(r):>9}  {r['source']}")
 
         _save_final_report(db, gp, cfg)
         logger.info(f"\nResults in: {cfg.output_dir}/")
