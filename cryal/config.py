@@ -164,6 +164,14 @@ class Config:
     beta_distribution:   str   = "uniform"   # 'uniform' or 'triangular'
     beta_mode:           Optional[float] = None  # only for triangular
 
+    # --- MOLECULAR ORIENTATION ---
+    # "pyxtal" leaves the orientations to PyXtal, which does not sample them
+    # uniformly and favours the orientation the molecule has in the input file.
+    # "uniform" turns the molecule by a uniformly random (Haar) rotation before
+    # every PyXtal call, which makes the orientations uniform and independent
+    # of the file. Default "pyxtal": unchanged behaviour and random sequence.
+    orientation_sampling: str = "pyxtal"
+
     # --- GP ---
     # [gp] enabled = false runs the identical workflow with the surrogate
     # switched off: candidates are generated at random instead of half-biased
@@ -658,6 +666,9 @@ _SCHEMA = {
         "distribution":         ("beta_distribution", _choice("uniform", "triangular")),
         "mode":                 ("beta_mode", _float),
     },
+    "orientation": {
+        "sampling":             ("orientation_sampling", _choice("pyxtal", "uniform")),
+    },
     "gp": {
         "enabled":              ("use_gp", _bool),
         "anisotropy":           ("gp_anisotropy", _bool),
@@ -1097,6 +1108,7 @@ def print_config_summary(cfg: Config, logger=None):
         f"  Volume range:    [{cfg.volume_min():.0f}, {cfg.volume_max():.0f}] Å³",
         f"  (density prior:  [{cfg.density_min}, {cfg.density_max}] g/cm³)",
         f"  Beta dist:       {cfg.beta_distribution}  [{cfg.beta_min}°, {cfg.beta_max}°]",
+        f"  Orientations:    {cfg.orientation_sampling}",
         "",
         f"  Space groups:    {cfg.space_groups}",
         f"  SG weights:      {cfg.sg_weights}",

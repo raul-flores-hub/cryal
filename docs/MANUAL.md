@@ -94,7 +94,7 @@ Everything that turns a candidate into an energy is shared by all of them:
 
 | shared by every algorithm | where it is set |
 |---|---|
-| cycle 0: `initial_structures` random structures from the generator, plus the seeds | `[active_learning]`, `[space_groups]`, `[volume]`, `[cell]`, `[monoclinic_beta]`, `[seeds]` |
+| cycle 0: `initial_structures` random structures from the generator, plus the seeds | `[active_learning]`, `[space_groups]`, `[volume]`, `[cell]`, `[monoclinic_beta]`, `[orientation]`, `[seeds]` |
 | the budget: number of cycles and of candidates per cycle | `[active_learning]` |
 | the stopping rule: stop after `max_no_improve_cycles` cycles without a new best | `[active_learning]` |
 | relaxation and energy, the pre-relaxation overlap gate, the integrity check | `[backend]`, `[relaxation]`, `[integrity]` |
@@ -191,7 +191,8 @@ sampling makes its batch from separate posterior draws already.
 **Blind search.** Keep `monoclinic_beta.distribution = "uniform"` and do not
 set the volume window or the space groups from the known structure; the
 `"triangular"` β distribution exists for informed runs and encodes prior
-knowledge.
+knowledge. Do not take `molecule.xyz` from the experimental CIF as it is, or
+set `orientation.sampling = "uniform"`: see [`[orientation]`](#orientation).
 
 ### 4.2 BACH + GA
 
@@ -237,7 +238,7 @@ algorithm = "random"
 ```
 
 It has no table of its own; the generator's settings (`[space_groups]`,
-`[volume]`, `[cell]`, `[monoclinic_beta]`) shape what it draws.
+`[volume]`, `[cell]`, `[monoclinic_beta]`, `[orientation]`) shape what it draws.
 
 ### 4.4 Genetic algorithm (`algorithm = "ga"`)
 
@@ -755,6 +756,35 @@ log with PyXtal's reason.
 | `range` | `[low, high]` | `[90.0, 150.0]` | degrees, the β window for monoclinic groups (also the β range of BACH's candidates) |
 | `distribution` | string | `"uniform"` | `"uniform"` (blind) or `"triangular"` (informed) |
 | `mode` | number | — | the peak of the triangular distribution; without it `"triangular"` falls back to uniform, with a warning |
+
+### `[orientation]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `sampling` | string | `"pyxtal"` | how the generator orients the molecules: `"pyxtal"` (as before) or `"uniform"` |
+
+PyXtal does not reorient the molecule: it starts from the orientation the
+molecule has in `molecule.xyz`. For a molecule in a general position it then
+turns it about an axis drawn in a cube by an angle drawn uniformly, and half
+of the time by a further 90°, 180° or 270° about x, y or z. That is not
+uniform over orientations. It favours small turns, so the molecules tend to
+keep the orientation of the input file. Measured with PyXtal 1.1.4 on
+anthracene: 8–12 % of the generated structures have the molecule within 30°
+of the file's orientation, against 0.75 % for uniform orientations.
+
+If `molecule.xyz` was cut out of an experimental CIF without changing its
+Cartesian coordinates, that orientation is the experimental one relative to
+the cell axes (in monoclinic cells, up to a turn of β − 90° about b), and the
+generator leans towards it.
+
+`"uniform"` turns the molecule by a uniformly random rotation before every
+PyXtal call. PyXtal's own turn then acts on a uniformly random orientation, so
+the result is uniform and no longer depends on the file. A molecule on a
+special position keeps the orientations the site allows; its free angle about
+the site axis was uniform already. It applies wherever the generator is used:
+cycle 0, the random half of BACH's cycles, the random search, and the random
+structures of the other algorithms. `"pyxtal"` takes no extra random numbers,
+so a run without the option draws what it drew before.
 
 ### `[gp]` — BACH only
 

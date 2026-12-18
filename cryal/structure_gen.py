@@ -25,6 +25,17 @@ Key design (blind search):
     in small steps (VOLUME_EXPANSION_FACTORS) until placement succeeds.
     This mirrors USPEX's approach: start dense, expand minimally.
 
+Molecular orientation ([orientation] sampling):
+  - "pyxtal" (default) leaves it to PyXtal. PyXtal 1.1.4 draws the rotation of
+    a molecule in a general position from an axis in a cube and a uniform
+    angle, plus discrete flips: not uniform over orientations, and centred on
+    the orientation the molecule has in the input file (PyXtal keeps it).
+  - "uniform" hands PyXtal the molecule turned by a fresh uniformly random
+    rotation at every call. PyXtal's own rotation then acts on a uniformly
+    random orientation, so the result is uniform and the input orientation no
+    longer matters. Orientations fixed by a special position stay as PyXtal
+    sets them; their free angle about the site axis is already uniform.
+
 Biased generation (used in AL cycles > 0):
   - The GP suggests target regions as (beta, volume) pairs.
   - Structures are generated with beta and volume distributions centered on
@@ -38,8 +49,10 @@ import numpy as np
 from typing import List, Optional, Tuple, Dict
 
 from ase.io import read
+from pymatgen.core import Molecule
 from pyxtal import pyxtal
 from pyxtal.lattice import Lattice
+from scipy.spatial.transform import Rotation
 
 from .utils import (check_cell_axes, check_bond_integrity,
                     check_close_contacts, push_apart_overlaps,
@@ -182,10 +195,34 @@ def random_lattice_for_sg(sg: int, volume: float, cfg: Config,
     return a, a, a, 90.0, 90.0, 90.0
 
 
-def _try_pyxtal(mol_file: str, sg: int, Z: int, a, b, c, alpha, beta, gamma,
+def _uniform_rotation() -> np.ndarray:
+    """
+    A uniformly random (Haar) rotation matrix. A 4-D Gaussian vector,
+    normalised, is a uniform unit quaternion. It draws from NumPy's global
+    generator, which the run seeds from general.random_seed.
+    """
+    q = np.random.normal(size=4)
+    return Rotation.from_quat(q / np.linalg.norm(q)).as_matrix()
+
+
+def _molecule_for_pyxtal(mol_file: str, base: Optional[Tuple[List[str], np.ndarray]],
+                         sampling: str):
+    """
+    What to hand PyXtal as the molecule. "pyxtal": the file path, exactly as
+    before the option existed. "uniform": the molecule (base = symbols and
+    centred positions) turned by a fresh uniform rotation, same atom order.
+    """
+    if sampling != "uniform":
+        return mol_file
+    symbols, centred = base
+    return Molecule(symbols, centred @ _uniform_rotation().T)
+
+
+def _try_pyxtal(mol_file, sg: int, Z: int, a, b, c, alpha, beta, gamma,
                 expected: int, failures: Optional[Dict[str, int]] = None) -> Optional:
     """
     Attempt to generate one PyXtal structure with the given lattice.
+    mol_file is the molecule file or a pymatgen Molecule (_molecule_for_pyxtal).
     Returns ASE Atoms or None on failure; with `failures`, counts the reason.
 
     The reasons differ in kind. Comp_CompatibilityError and
@@ -245,7 +282,11 @@ def generate_structures(mol_file: str, cfg: Config, n: int,
     Returns list of dicts: {'atoms': ASE Atoms, 'space_group': int, 'source': str}
     """
     mol_abs     = os.path.abspath(mol_file)
-    n_atoms_mol = len(read(mol_abs))
+    mol_atoms   = read(mol_abs)
+    n_atoms_mol = len(mol_atoms)
+    sampling    = getattr(cfg, "orientation_sampling", "pyxtal")
+    base        = (mol_atoms.get_chemical_symbols(),
+                   mol_atoms.positions - mol_atoms.positions.mean(axis=0))
     expected    = n_atoms_mol * cfg.Z
     vol_min     = cfg.volume_min()
     vol_max     = cfg.volume_max()
@@ -278,7 +319,8 @@ def generate_structures(mol_file: str, cfg: Config, n: int,
             a, b, c, alpha, beta, gamma = random_lattice_for_sg(
                 sg, vol, cfg, beta_override=beta_override,
                 anisotropy_target=anisotropy_target)
-            atoms = _try_pyxtal(mol_abs, sg, cfg.Z, a, b, c, alpha, beta, gamma,
+            atoms = _try_pyxtal(_molecule_for_pyxtal(mol_abs, base, sampling),
+                                sg, cfg.Z, a, b, c, alpha, beta, gamma,
                                 expected, fails)
             if atoms is None:
                 if _incompatible(fails):

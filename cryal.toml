@@ -148,6 +148,13 @@ range        = [90.0, 150.0]          # degrees
 distribution = "uniform"              # "uniform" (blind) or "triangular" (informed)
 # mode       = 101.0                  # only used if distribution = "triangular"
 
+[orientation]
+# How the generator orients the molecules. PyXtal alone ("pyxtal") favours the
+# orientation the molecule has in molecule.xyz; if that file was cut out of the
+# experimental CIF, that is the experimental orientation. "uniform" draws every
+# orientation uniformly at random, whatever the file. See docs/MANUAL.md.
+sampling = "pyxtal"                   # "pyxtal" (as before) or "uniform"
+
 [gp]
 # enabled = false runs the same workflow with the surrogate off: candidates
 # are generated at random instead of half-biased by Expected Improvement

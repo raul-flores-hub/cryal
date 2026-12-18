@@ -105,7 +105,7 @@ search algorithm, and every option, its type, its default and what it does.
 `cryal.toml` is [TOML](https://toml.io), read with Python's own `tomllib`. The
 tables are `[general]`, `[backend]` (with `[backend.lammps]`, `[backend.ase]`,
 `[backend.uma]` and `[backend.nvalchemi]`), `[relaxation]`, `[active_learning]`, `[space_groups]`,
-`[volume]`, `[cell]`, `[monoclinic_beta]`, `[gp]`, `[chpi]`, `[contacts]`,
+`[volume]`, `[cell]`, `[monoclinic_beta]`, `[orientation]`, `[gp]`, `[chpi]`, `[contacts]`,
 `[seeds]`, `[integrity]` and `[parallel]`; every key is documented inline in the
 shipped file, and any key left out takes its default.
 
