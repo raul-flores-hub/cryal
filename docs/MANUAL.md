@@ -664,6 +664,8 @@ max_steps = 300
 |---|---|---|---|
 | `cycles` | integer | `10` | cycles (generations) after cycle 0. **(example: `20`, the article's search)** |
 | `initial_structures` | integer | `100` | random structures in cycle 0 |
+| `initial_design` | `"random"` or `"maximin"` | `"random"` | how cycle 0's generated structures are chosen (below) |
+| `initial_pool_factor` | number ≥ 1 | `3.0` | with `"maximin"`: generate this many times `initial_structures` and keep `initial_structures` of them |
 | `structures_per_cycle` | integer | `50` | candidates per cycle; λ for CMA-ES |
 | `pool_size` | integer | `20` | BACH only: best structures whose perturbed copies join each cycle |
 | `max_no_improve_cycles` | integer | `3` | stop when the best energy has not improved (by `improvement_threshold`) for this many cycles |
@@ -672,6 +674,28 @@ max_steps = 300
 | `completeness_estimator` | `"chao1"` or `"good_turing"` | `"chao1"` | which estimate `stop_completeness` is compared with |
 | `completeness_window` | number > 0 | `10.0` | kJ/mol per molecule above the best within which structures count |
 | `ga_fraction` | number in [0, 1] | `0.0` | BACH only: share of the random part bred by the GA (§4.2) |
+
+**Maximin cycle 0.** With `initial_design = "maximin"`, cycle 0 generates
+`initial_pool_factor × initial_structures` structures and keeps
+`initial_structures` of them, spread out instead of clumped. Each space group
+keeps its share of the draws, so the `[space_groups]` weights still decide how
+many come from each group. Within a group, the structures are chosen greedily
+to maximise the smallest distance between them (a maximin design) in the GP's
+features (a, b, c, α, β, γ, density, and the anisotropy feature when
+`gp.anisotropy` is on), standardised over the whole pool as the GP does. The
+idea is Egorova et al.'s (*J. Phys. Chem. A* 2020, doi 10.1021/acs.jpca.0c05006),
+who used maximin designs to choose the training structures of their Gaussian
+process; there it beat random choice once the training set held more than about
+30 % of the landscape. It applies to cycle 0 of every algorithm, not to later
+cycles, and the seeds are added as before. Generating costs little (anthracene:
+300 structures in about 9 s); only the kept ones are relaxed.
+
+The choice is made before relaxation, while the GP learns from relaxed cells.
+On the benchmark's cycle-0 structures, relaxation scrambles distances in these
+features considerably (rank correlation 0.3–0.4 between distances before and
+after), yet a maximin subset picked before relaxing was still more spread out
+after it than random subsets of the same size. Whether that helps a search has
+not been measured.
 
 **Completeness.** Every cycle the log estimates how much of the low-energy
 landscape the run has seen, and `final_report.json` keeps the last estimate

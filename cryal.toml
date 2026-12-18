@@ -92,6 +92,10 @@ species = ["C", "H"]                  # element order for LAMMPS atom types; mus
 [active_learning]
 cycles                = 20            # number of AL cycles after initialization (20 in the article's search)
 initial_structures    = 100           # structures generated in cycle 0
+initial_design        = "random"      # "random" or "maximin": keep a spread-out subset,
+                                      # space group by space group (docs/MANUAL.md)
+initial_pool_factor   = 3.0           # with "maximin": generate this many times
+                                      # initial_structures, keep initial_structures
 structures_per_cycle  = 50            # structures generated per AL cycle
 pool_size             = 20            # best structures kept as seeds between cycles
 max_no_improve_cycles = 3             # stop if best energy unchanged for N cycles

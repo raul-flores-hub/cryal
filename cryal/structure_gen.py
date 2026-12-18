@@ -418,6 +418,91 @@ def generate_structures(mol_file: str, cfg: Config, n: int,
 
 
 # ---------------------------------------------------------------------------
+# Cycle 0: random or maximin design
+# ---------------------------------------------------------------------------
+
+def _quotas(counts: Dict[int, int], n: int) -> Dict[int, int]:
+    """
+    Split n among the space groups in proportion to how often each was drawn
+    (largest remainder; ties go to the group drawn first). Never more than a
+    group has.
+    """
+    total = sum(counts.values())
+    n = min(n, total)
+    exact = {g: c * n / total for g, c in counts.items()}
+    q = {g: int(np.floor(x)) for g, x in exact.items()}
+    order = sorted(counts, key=lambda g: -(exact[g] - q[g]))
+    for g in order[:n - sum(q.values())]:
+        q[g] += 1
+    return q
+
+
+def _greedy_maximin(X: np.ndarray, k: int) -> List[int]:
+    """
+    k rows of X chosen greedily to maximise the smallest distance between
+    them: start from the row farthest from their centroid, then keep adding
+    the row farthest from those already chosen.
+    """
+    if k >= len(X):
+        return list(range(len(X)))
+    if k <= 0:
+        return []
+    chosen = [int(np.argmax(np.linalg.norm(X - X.mean(axis=0), axis=1)))]
+    dmin = np.linalg.norm(X - X[chosen[0]], axis=1)
+    while len(chosen) < k:
+        dmin[chosen] = -1.0
+        nxt = int(np.argmax(dmin))
+        chosen.append(nxt)
+        dmin = np.minimum(dmin, np.linalg.norm(X - X[nxt], axis=1))
+    return chosen
+
+
+def select_maximin(structs: List[Dict], n: int, cfg: Config) -> List[int]:
+    """
+    Indices of n structures of `structs`: each space group keeps its share of
+    the draws (_quotas), and within a group the members are a greedy maximin
+    subset in the GP's features (gp_model.features_from_atoms, with the
+    anisotropy feature when the GP uses it), standardised over the whole pool
+    as the GP standardises them. Returned in the pool's order.
+    """
+    from .gp_model import features_from_atoms
+    X = np.array([features_from_atoms(s['atoms'], cfg.Z, cfg.mol_weight,
+                                      use_anisotropy=cfg.gp_anisotropy) for s in structs])
+    sd = X.std(axis=0)
+    X = (X - X.mean(axis=0)) / np.where(sd > 0, sd, 1.0)
+    members: Dict[int, List[int]] = {}
+    for i, s in enumerate(structs):
+        members.setdefault(s['space_group'], []).append(i)
+    keep = []
+    for g, k in _quotas({g: len(m) for g, m in members.items()}, n).items():
+        idx = members[g]
+        keep += [idx[j] for j in _greedy_maximin(X[idx], k)]
+    return sorted(keep)
+
+
+def generate_initial(mol_file: str, cfg: Config, n: int, logger=None) -> List[Dict]:
+    """
+    Cycle 0's generated structures. [active_learning] initial_design =
+    "random": exactly generate_structures(n). "maximin": generate
+    round(initial_pool_factor * n) and keep n of them with select_maximin.
+    """
+    if getattr(cfg, "initial_design", "random") != "maximin":
+        return generate_structures(mol_file, cfg, n, suggestions=None, logger=logger)
+    n_pool = int(round(cfg.initial_pool_factor * n))
+    pool = generate_structures(mol_file, cfg, n_pool, suggestions=None, logger=logger)
+    if not pool:
+        return pool
+    keep = select_maximin(pool, n, cfg)
+    if logger:
+        kept: Dict[int, int] = {}
+        for i in keep:
+            kept[pool[i]['space_group']] = kept.get(pool[i]['space_group'], 0) + 1
+        logger.info(f"  Maximin design: kept {len(keep)} of {len(pool)} generated "
+                    f"(per space group: " + ", ".join(f"{g}: {c}" for g, c in sorted(kept.items())) + ")")
+    return [pool[i] for i in keep]
+
+
+# ---------------------------------------------------------------------------
 # Seed loading and perturbation
 # ---------------------------------------------------------------------------
 

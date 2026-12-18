@@ -61,7 +61,7 @@ from .completeness import assess, log_line, should_stop
 from .utils import (setup_logger, get_molecules_robust,
                     compute_density, cell_params_dict, check_bond_integrity,
                     relaxed_space_groups)
-from .structure_gen import generate_structures, load_seeds
+from .structure_gen import generate_structures, generate_initial, load_seeds
 from .backends import get_backend, get_reference_bonds
 from .parallel import atoms_from_dict, atoms_to_dict, build_pool
 from .gp_model import GPSurrogate, maximize_ei, gp_report
@@ -882,8 +882,8 @@ def run(cfg: Config):
 
             # Generate random structures
             logger.info(f"Generating {cfg.initial_structures} random structures...")
-            structs = generate_structures(cfg.molecule_file, cfg, cfg.initial_structures,
-                                          suggestions=None, logger=logger)
+            structs = generate_initial(cfg.molecule_file, cfg, cfg.initial_structures,
+                                       logger=logger)
 
             # Load seeds
             seeds = load_seeds(cfg, mol_size, logger)

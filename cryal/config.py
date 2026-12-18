@@ -124,6 +124,12 @@ class Config:
     # --- ACTIVE LEARNING ---
     num_cycles:          int   = 10
     initial_structures:  int   = 100
+    # Cycle 0 design. "random": the generator's draws as they come. "maximin":
+    # generate initial_pool_factor times as many and keep, within each space
+    # group (in proportion to its draws), a greedy maximin subset in the GP's
+    # standardised features -- spread out instead of clumped. Off by default.
+    initial_design:      str   = "random"
+    initial_pool_factor: float = 3.0
     structures_per_cycle:int   = 50
     pool_size:           int   = 20
     max_no_improve_cycles:int  = 3
@@ -513,6 +519,13 @@ def _positive(path, v):
     return v
 
 
+def _at_least_one(path, v):
+    v = _float(path, v)
+    if v < 1.0:
+        raise ValueError(f"{path}: must be at least 1, got {v}")
+    return v
+
+
 def _nonneg(path, v):
     v = _float(path, v)
     if v < 0:
@@ -640,6 +653,8 @@ _SCHEMA = {
     "active_learning": {
         "cycles":               ("num_cycles", _int),
         "initial_structures":   ("initial_structures", _int),
+        "initial_design":       ("initial_design", _choice("random", "maximin")),
+        "initial_pool_factor":  ("initial_pool_factor", _at_least_one),
         "structures_per_cycle": ("structures_per_cycle", _int),
         "pool_size":            ("pool_size", _int),
         "max_no_improve_cycles": ("max_no_improve_cycles", _int),
@@ -1091,7 +1106,8 @@ def print_config_summary(cfg: Config, logger=None):
         # The published run prints exactly what it always did.
         lines += [
             f"  AL cycles:       {cfg.num_cycles}",
-            f"  Initial structs: {cfg.initial_structures}",
+            f"  Initial structs: {cfg.initial_structures}"
+            + (f" (maximin of {cfg.initial_pool_factor:g}x)" if cfg.initial_design == "maximin" else ""),
             f"  Per-cycle structs:{cfg.structures_per_cycle}",
             f"  Pool size:       {cfg.pool_size}",
         ]
@@ -1100,7 +1116,8 @@ def print_config_summary(cfg: Config, logger=None):
         unit = "Generations:" if cfg.algorithm in ("ga", "cmaes") else "Cycles:"
         lines += [
             f"  {unit:<17}{cfg.num_cycles}",
-            f"  Initial structs: {cfg.initial_structures}",
+            f"  Initial structs: {cfg.initial_structures}"
+            + (f" (maximin of {cfg.initial_pool_factor:g}x)" if cfg.initial_design == "maximin" else ""),
             f"  Per-cycle structs:{cfg.structures_per_cycle}",
         ]
     lines += [

@@ -53,7 +53,7 @@ from .backends import get_backend, get_reference_bonds
 from .completeness import assess, log_line, should_stop
 from .config import GA_OPERATORS, Config, print_config_summary
 from .parallel import build_pool
-from .structure_gen import generate_structures, load_seeds
+from .structure_gen import generate_structures, generate_initial, load_seeds
 from .utils import setup_logger
 
 try:
@@ -280,8 +280,8 @@ def run_search(cfg: Config, strategy: Strategy):
             logger.info(f"{strategy.unit} 0 — initial structures (blind random generation)")
             logger.info("=" * 60)
             t0 = time.time()
-            structs = generate_structures(cfg.molecule_file, cfg, cfg.initial_structures,
-                                          suggestions=None, logger=logger)
+            structs = generate_initial(cfg.molecule_file, cfg, cfg.initial_structures,
+                                       logger=logger)
             seeds = load_seeds(cfg, mol.size, logger)
             if seeds:
                 logger.info(f"Loaded {len(seeds)} seed/perturbation structures")
