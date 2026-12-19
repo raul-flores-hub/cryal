@@ -19,7 +19,9 @@ process, with this interpreter and the "ase" preset on the stub calculators of
 tests/stub_calculator.py. The worker normally runs with -I, which hides
 PYTHONPATH; the tests drop -I and point PYTHONPATH at the repository so that
 `tests.stub_calculator` imports. The "mace" preset's head check runs on a real
-MACE-OFF model when ~/.cache/mace/MACE-OFF23_small.model exists.
+MACE-OFF model when ~/.cache/mace/MACE-OFF23_small.model exists; the "uma"
+preset runs on UMA when CRYAL_UMA_PYTHON names an interpreter with fairchem-core
+(and the checkpoint downloaded or downloadable).
 """
 
 import contextlib
@@ -51,6 +53,8 @@ V0 = 2 * 78.11 / 0.602214076 / 1.05
 VOLUME_STUB = {"calculator": "tests.stub_calculator.VolumeStub",
                "calculator_kwargs": {"v0": V0}}
 MACE_SMALL = os.path.expanduser("~/.cache/mace/MACE-OFF23_small.model")
+#: An interpreter with fairchem-core and access to facebook/UMA, for the uma tests.
+UMA_PYTHON = os.environ.get("CRYAL_UMA_PYTHON", "")
 
 
 def mlw_config(out, **kw):
@@ -167,6 +171,35 @@ class TestConfig(Case):
             'dispersion = "none"\n', engine=False)
         cfg = load_config(path)
         self.assertEqual(cfg.levels[0]["set"]["mlw_preset"], "ase")
+
+    def uma(self, body):
+        path = self.toml(body)
+        text = open(path).read().replace('preset = "ase"', 'preset = "uma"')
+        open(path, "w").write(text)
+        return path
+
+    def test_uma_takes_a_registered_name_and_needs_its_task(self):
+        cfg = load_config(self.uma('model = "uma-s-1p2p1"\nhead = "omc"\ndispersion = "none"\n'))
+        self.assertEqual((cfg.mlw_model, cfg.mlw_head), ("uma-s-1p2p1", "omc"))
+        with self.assertRaisesRegex(ValueError, "head"):
+            load_config(self.uma('model = "uma-s-1p2p1"\ndispersion = "none"\n'))
+        with self.assertRaises(FileNotFoundError):
+            load_config(self.uma('model = "/no/such/uma.pt"\nhead = "omc"\n'
+                                 'dispersion = "none"\n'))
+
+    def test_d3_on_a_uma_task_that_already_has_dispersion_is_refused(self):
+        for task in ("omc", "omol"):
+            with self.subTest(task=task), self.assertRaisesRegex(ValueError, "twice"):
+                load_config(self.uma(f'model = "uma-s-1p2p1"\nhead = "{task}"\n'
+                                     'dispersion = "d3bj"\ndispersion_xc = "pbe"\n'))
+        cfg = load_config(self.uma('model = "uma-s-1p2p1"\nhead = "omat"\n'
+                                   'dispersion = "d3bj"\ndispersion_xc = "pbe"\n'))
+        self.assertEqual(cfg.mlw_dispersion, "d3bj")
+
+    def test_relaxing_the_cell_with_a_stressless_uma_task_is_warned_about(self):
+        cfg = load_config(self.uma('model = "uma-s-1p2p1"\nhead = "omol"\n'
+                                   'dispersion = "none"\n'))
+        self.assertTrue(any("stress" in w for w in get_backend(cfg).warnings()))
 
     def test_parallel_and_local_gpus_are_accepted(self):
         cfg = load_config(self.toml('dispersion = "none"\n[parallel]\nenabled = true\n'
@@ -374,6 +407,7 @@ class TestIdentity(Case):
         cfg = self.cfg()
         MLW.note_identity(cfg, {"backend": self.ident()})
         for k, v in (("model_sha256", "b" * 64), ("head", "spice_wB97M"),
+                     ("settings", "single_point"),
                      ("dispersion", "d3bj"), ("dtype", "float32"),
                      ("family_version", "0.3.15"), ("preset", "ase")):
             with self.subTest(field=k), self.assertRaisesRegex(ValueError, k):
@@ -396,6 +430,39 @@ class TestIdentity(Case):
         MLW.note_identity(cfg, {"big": self.ident(head="spice_wB97M")})
         saved = json.load(open(os.path.join(self.out, MLW.IDENTITY_FILE)))
         self.assertEqual(set(saved), {"small", "big"})
+
+
+@unittest.skipUnless(UMA_PYTHON, "set CRYAL_UMA_PYTHON to an interpreter with fairchem-core")
+class TestUma(Case):
+    """The uma preset against fairchem's calculator called directly, same environment."""
+
+    def test_the_worker_gives_fairchems_own_energy_and_hashes_the_checkpoint(self):
+        import subprocess
+        a = crystal()
+        cfg = Config(energy_backend="mlip_worker", mlw_python=UMA_PYTHON, mlw_preset="uma",
+                     mlw_model="uma-s-1p2p1", mlw_head="omc", mlw_dispersion="none",
+                     mlw_device="cpu", ase_fmax=100.0, ase_relax_cell=False)
+        with mock.patch.object(MLW, "PYTHON_FLAGS", ("-I",)):
+            out = get_backend(cfg).relax_batch([a, a.copy()], [os.path.join(self.tmp, "s0"),
+                                                               os.path.join(self.tmp, "s1")])
+        relaxed, energy, why = out[0]
+        self.assertIsNone(why)
+        ident = relaxed.info["mlip_identity"]["backend"]
+        self.assertEqual(ident["settings"], "single_point_fp64")
+        self.assertEqual(len(ident["model_sha256"] or ""), 64)
+        direct = subprocess.run(
+            [UMA_PYTHON, "-I", "-c",
+             "import json,sys\nfrom ase import Atoms\n"
+             "from fairchem.core import FAIRChemCalculator, pretrained_mlip\n"
+             "d=json.loads(sys.argv[1]); a=Atoms(**d)\n"
+             "p=pretrained_mlip.get_predict_unit('uma-s-1p2p1', "
+             "inference_settings='single_point_fp64', device='cpu')\n"
+             "a.calc=FAIRChemCalculator(p, task_name='omc'); print(repr(a.get_potential_energy()))",
+             json.dumps({"symbols": a.get_chemical_symbols(), "positions": a.positions.tolist(),
+                         "cell": a.cell.array.tolist(), "pbc": True})],
+            capture_output=True, text=True, timeout=600)
+        self.assertEqual(direct.returncode, 0, direct.stderr[-2000:])
+        self.assertAlmostEqual(energy, float(direct.stdout.strip().splitlines()[-1]), places=8)
 
 
 class TestRemote(Case):

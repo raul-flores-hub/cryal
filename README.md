@@ -469,7 +469,7 @@ and returns its energy:
 | `ase` | in-process relaxation with any ASE calculator, named by dotted path |
 | `uma` | in-process relaxation with Meta's UMA (`fairchem-core`) |
 | `nvalchemi` | batches of candidates relaxed together on one GPU by NVIDIA ALCHEMI Toolkit, in an environment of its own |
-| `mlip_worker` | a machine-learned potential in an environment of its own (presets `ase`, `mace`), batched in serial runs and one candidate per slot with `[parallel]` |
+| `mlip_worker` | a machine-learned potential in an environment of its own (presets `ase`, `mace`, `uma`), batched in serial runs and one candidate per slot with `[parallel]` |
 
 Omitting the key means `lammps_mace`, so every input written before backends
 existed — including the one archived with `v1.0.0` — keeps its exact meaning.
@@ -523,7 +523,7 @@ Installation, the protocol and every key: docs/MANUAL.md, `[backend.nvalchemi]`.
 ### mlip_worker
 
 Any machine-learned potential that needs an environment of its own — the MACE
-foundation models now, UMA, SevenNet and DeePMD next — runs as a worker process
+foundation models and UMA now, SevenNet and DeePMD next — runs as a worker process
 with that environment's interpreter. A preset builds the family's calculator;
 the head of a multi-head model and the dispersion correction must be named;
 and the run records what model relaxed every structure and refuses to mix two.

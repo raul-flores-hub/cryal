@@ -37,6 +37,12 @@ Presets:
         The head is checked here against the model's own heads: MACECalculator
         falls back to the last head, with only a logged warning, when the one
         asked for does not exist — a different model, silently.
+  uma   Meta's UMA (fairchem-core): model = a registered name ("uma-s-1p2p1") or a
+        checkpoint file; head = the task ("omc" for molecular crystals), which
+        fairchem checks against the model's tasks. fairchem has no default
+        inference mode: dtype float64 selects "single_point_fp64", float32
+        "single_point"; kwargs.inference_settings overrides it. The sha256 is that
+        of the checkpoint file the name resolves to.
 
 Dispersion is never implied: "none", or "d3bj" with the functional the model was
 trained on (dispersion_xc), added with torch-dftd as mace_mp does.
@@ -69,7 +75,7 @@ import traceback
 PROTOCOL_VERSION = 1
 
 #: The distribution behind each preset, whose version is part of the identity.
-FAMILY_PACKAGE = {"ase": None, "mace": "mace-torch"}
+FAMILY_PACKAGE = {"ase": None, "mace": "mace-torch", "uma": "fairchem-core"}
 OPTIMIZERS = ("FIRE", "BFGS", "LBFGS", "BFGSLineSearch", "GPMin")
 
 
@@ -93,15 +99,18 @@ def sha256_of(path):
     return h.hexdigest()
 
 
-def identity(task, head_used):
+def identity(task, head_used, resolved=None):
     """What ran: enough to tell two energy models apart, and to reproduce one."""
+    resolved = resolved or {}
     model = task.get("model") or ""
+    weights = resolved.get("checkpoint") or model
     family = FAMILY_PACKAGE.get(task["preset"])
     kw = task.get("kwargs") or {}
     return {
         "preset": task["preset"],
         "model": model,
-        "model_sha256": sha256_of(model) if model and os.path.isfile(model) else None,
+        "model_sha256": sha256_of(weights) if weights and os.path.isfile(weights) else None,
+        "settings": resolved.get("settings"),
         "calculator": kw.get("calculator") if task["preset"] == "ase" else None,
         "head": head_used,
         "dispersion": task["dispersion"],
@@ -129,7 +138,7 @@ def build_ase(task):
     if not kw.get("calculator"):
         raise ValueError('preset "ase" needs kwargs.calculator = "package.module.Name"')
     factory = _import_dotted(kw["calculator"])
-    return factory(**(kw.get("calculator_kwargs") or {})), task.get("head") or None
+    return factory(**(kw.get("calculator_kwargs") or {})), task.get("head") or None, {}
 
 
 def build_mace(task):
@@ -153,10 +162,25 @@ def build_mace(task):
     kw = dict(task.get("kwargs") or {})
     calc = MACECalculator(model_paths=model, device=task["device"],
                           default_dtype=task["dtype"], head=head, **kw)
-    return calc, head
+    return calc, head, {}
 
 
-PRESETS = {"ase": build_ase, "mace": build_mace}
+def build_uma(task):
+    from fairchem.core import FAIRChemCalculator, pretrained_mlip
+    head = task.get("head") or None
+    if head is None:
+        raise ValueError("UMA needs its task: head = \"omc\" for molecular crystals")
+    kw = dict(task.get("kwargs") or {})
+    settings = kw.pop("inference_settings", None) or \
+        ("single_point_fp64" if task["dtype"] == "float64" else "single_point")
+    checkpoint = pretrained_mlip.resolve_checkpoint(task["model"]).path
+    predictor = pretrained_mlip.get_predict_unit(task["model"], inference_settings=settings,
+                                                 device=task["device"], **kw)
+    calc = FAIRChemCalculator(predictor, task_name=head)
+    return calc, head, {"checkpoint": checkpoint, "settings": settings}
+
+
+PRESETS = {"ase": build_ase, "mace": build_mace, "uma": build_uma}
 
 
 def with_dispersion(calc, task):
@@ -303,9 +327,9 @@ def main(argv):
         raise ValueError(f"preset {task['preset']!r} is not available in this worker; "
                          f"it knows: {', '.join(PRESETS)}")
 
-    calc, head = PRESETS[task["preset"]](task)
+    calc, head, resolved = PRESETS[task["preset"]](task)
     calc = with_dispersion(calc, task)
-    ident = identity(task, head)
+    ident = identity(task, head, resolved)
     t_load = time.time() - t0
     print(f"preset {task['preset']}, head {head}, dispersion {task['dispersion']}; "
           f"loaded in {t_load:.1f} s; CUDA_VISIBLE_DEVICES="

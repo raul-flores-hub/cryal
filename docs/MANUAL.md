@@ -556,9 +556,18 @@ imports nothing from CrYAL; a **preset** builds the ASE calculator of one family
 |---|---|
 | `"ase"` | any ASE calculator installed in that environment: `kwargs = { calculator = "package.module.Name", calculator_kwargs = { ... } }` |
 | `"mace"` | a MACE `.model` file: MACE-OFF, MACE-OMol, MACE-MH-1, a fine-tuned model. A multi-head model needs `head`; the worker checks it against the model's own heads, because `MACECalculator` silently uses the last head when the one asked for does not exist |
+| `"uma"` | Meta's UMA (`fairchem-core`): `model` is a registered name (`"uma-s-1p2p1"`) or a checkpoint file; `head` is the task, **required**: `"omc"` for organic molecular crystals (it was trained with dispersion, PBE+D3: `dispersion = "none"`, and `"d3bj"` is refused); `"omol"` was trained without stress labels, and relaxing the cell with it is warned about. fairchem has no default inference mode: `dtype = "float64"` selects `"single_point_fp64"`, `"float32"` `"single_point"`; `kwargs = { inference_settings = "..." }` chooses another. The identity hashes the checkpoint a name resolves to |
 
-`uma`, `mace_polar`, `deepmd` and `sevennet` come next, each with its own
-check against the calculator called directly.
+`mace_polar`, `deepmd` and `sevennet` come next, each with its own check
+against the calculator called directly.
+
+UMA's environment, as on the machine it was checked on (fairchem-core 2.27.0,
+torch 2.13, RTX 5070): `python3.12 -m venv ~/fairchem && ~/fairchem/bin/pip
+install fairchem-core`, plus access to `facebook/UMA` on Hugging Face and a
+token saved with `huggingface-cli login` (the checkpoint downloads on first
+use). Through the worker, uma-s-1p2p1 (`omc`, `single_point_fp64`) gives
+exactly the energy of `FAIRChemCalculator` called directly on 336-atom TMPA-An
+cells.
 
 **How candidates reach the worker.** A serial run gives it a cycle's
 candidates in batches of `batch_size`, one process per batch, in
@@ -608,9 +617,9 @@ Hugging Face). CrYAL ships no weights.
 | key | type | default | meaning |
 |---|---|---|---|
 | `python` | string | `""` | **required**: the interpreter of the potential's environment, e.g. `"~/mace-foundations/bin/python"` |
-| `preset` | string | `""` | **required**: `"ase"` or `"mace"` (above) |
-| `model` | string | `""` | the weights file; required by every preset but `"ase"` |
-| `head` | string | `""` | the head of a multi-head model; required when the model has more than one |
+| `preset` | string | `""` | **required**: `"ase"`, `"mace"` or `"uma"` (above) |
+| `model` | string | `""` | the weights file (for `"uma"`, also a registered name); required by every preset but `"ase"` |
+| `head` | string | `""` | the head of a multi-head model, required when the model has more than one; for `"uma"` the task, always required |
 | `dispersion` | `"none"` or `"d3bj"` | — | **required, no default**: `"none"` when the training data already include dispersion (MACE-OFF, MACE-OMol, UMA `omc`) or none is wanted; `"d3bj"` adds D3(BJ) with torch-dftd, as `mace_mp` does |
 | `dispersion_xc` | string | `""` | with `"d3bj"`, required: the functional the model was trained on (`"pbe"` for PBE-trained heads) |
 | `device` | string | `"cuda"` | |
