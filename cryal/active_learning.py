@@ -453,6 +453,13 @@ def _record_result(s, relaxed, energy, cfg, cycle: int, step_name: str,
         logger.info(f"    → FAILED ({reason or 'relaxation or integrity'})")
         return False
 
+    # Which model relaxed it (mlip_worker), checked against the run's first
+    # before anything is written: a different one stops the run here.
+    mlip_ids = None
+    if relaxed.info.get('mlip_identity'):
+        from .backends.mlip_worker import note_identity
+        mlip_ids = note_identity(cfg, relaxed.info['mlip_identity'], logger)
+
     cp   = cell_params_dict(relaxed)
     rho  = compute_density(relaxed, cfg.Z, cfg.mol_weight)
     rec_id = len(db) + 1
@@ -486,6 +493,8 @@ def _record_result(s, relaxed, energy, cfg, cycle: int, step_name: str,
     # A [[level]] chain: every level's energy, in order. `energy` is the last.
     if relaxed.info.get('level_energies'):
         record['level_energies'] = [round(e, 6) for e in relaxed.info['level_energies']]
+    if mlip_ids:
+        record['mlip'] = mlip_ids
     # Which records a genetic-algorithm child was bred from (cryal/genetic.py),
     # and which basin-hopping walker a trial belongs to (basin_hopping.py).
     # BACH candidates carry none of these keys, and their records are unchanged.
@@ -787,6 +796,8 @@ def run(cfg: Config):
     # every candidate.
     backend = get_backend(cfg, logger)
     logger.info(f"Energy backend: {backend.describe()}")
+    for w in backend.warnings():
+        logger.warning(f"  {w}")
     if cfg.energy_sanity_max is not None and not cfg.levels:
         # Worth stating: the bound is calibrated for MACE-OFF total energies,
         # and a different potential's zero of energy can make it reject

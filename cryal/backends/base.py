@@ -358,6 +358,10 @@ class EnergyBackend(ABC):
         """One line for the run log and the configuration summary."""
         return self.name
 
+    def warnings(self) -> list:
+        """What is legal in this configuration but worth a line in the run log."""
+        return []
+
     # -- the one method a backend must provide -----------------------------
 
     @abstractmethod

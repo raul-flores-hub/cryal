@@ -19,6 +19,7 @@ cli.py — the command line, as `cryal` and as `python run_cryal.py`.
     cryal my_run.toml        # reads a custom input file
     cryal --resume           # continue an interrupted run from its output_dir
     cryal convert OLD [NEW]  # turn an old-format input into cryal.toml
+    cryal export-training OUTPUT_DIR OUT.extxyz [--level NAME] [--kept-only]
 
 This module holds what `run_cryal.py` used to hold, so that installing the
 package provides a `cryal` command. The script at the top of the repository
@@ -39,6 +40,7 @@ def usage() -> str:
 
 usage: {prog} [cryal.toml] [--resume] [--version]
        {prog} convert OLD_INPUT [cryal.toml]
+       {prog} export-training OUTPUT_DIR OUT.extxyz [--level NAME] [--kept-only]
 
   cryal.toml    configuration file (default: cryal.toml in the current directory)
   --resume, -r  continue an interrupted run from its general.output_dir
@@ -48,6 +50,11 @@ usage: {prog} [cryal.toml] [--resume] [--version]
   convert       write the cryal.toml that means the same run as an input in
                 the old format (% SECTION headers, INPUT.txt or cryal.in);
                 prints it when no output file is given
+  export-training
+                gather the labelled frames a run saved (mlip_worker
+                frames_every) into one extended-XYZ file for fine-tuning;
+                --level keeps one [[level]]'s, --kept-only the frames of
+                candidates that entered the database
 """
 
 
@@ -74,6 +81,38 @@ def convert_main(args) -> int:
     return 0
 
 
+def export_training_main(args) -> int:
+    """`cryal export-training OUTPUT_DIR OUT.extxyz [--level NAME] [--kept-only]`."""
+    level, kept_only, rest = None, False, []
+    i = 0
+    while i < len(args):
+        if args[i] == "--level" and i + 1 < len(args):
+            level = args[i + 1]
+            i += 2
+            continue
+        if args[i] == "--kept-only":
+            kept_only = True
+        else:
+            rest.append(args[i])
+        i += 1
+    if len(rest) != 2:
+        print(usage())
+        return 1
+    from .training import export_training
+    try:
+        n = export_training(rest[0], rest[1], level=level, kept_only=kept_only)
+    except FileExistsError as e:
+        print(f"ERROR: {e}")
+        return 1
+    if not n["frames"]:
+        print(f"No frames found in {rest[0]}/steps"
+              + (f" for level {level!r}" if level else "")
+              + " — was backend.mlip_worker.frames_every set?")
+        return 1
+    print(f"Wrote {n['frames']} frames from {n['candidates']} candidates to {rest[1]}")
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
 
@@ -83,6 +122,9 @@ def main(argv=None):
 
     if argv and argv[0] == "convert":
         return convert_main(argv[1:])
+
+    if argv and argv[0] == "export-training":
+        return export_training_main(argv[1:])
 
     if "--version" in argv:
         from . import __version__

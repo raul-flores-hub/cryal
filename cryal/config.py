@@ -109,6 +109,25 @@ class Config:
     nva_max_steps:       int   = 10000       # L-BFGS steps
     nva_timeout:         int   = 0           # s per batch; 0 = no limit
 
+    # --- BACKEND: mlip_worker ---
+    # A machine-learned potential in an environment of its own, run by a worker
+    # process (cryal/backends/mlip_worker.py). A preset builds the calculator
+    # of one family. Dispersion has no default on purpose: "none" or "d3bj".
+    mlw_python:          str   = ""          # interpreter of the potential's venv
+    mlw_preset:          str   = ""          # ase, mace (see mlip_worker.PRESETS)
+    mlw_model:           str   = ""          # weights file
+    mlw_head:            str   = ""          # head/task of a multi-head model
+    mlw_dispersion:      str   = ""          # "none" or "d3bj" — mandatory
+    mlw_dispersion_xc:   str   = ""          # functional for d3bj (e.g. "pbe")
+    mlw_device:          str   = "cuda"
+    mlw_dtype:           str   = "float64"
+    mlw_kwargs:          Dict[str, Any] = field(default_factory=dict)
+    mlw_batch_size:      int   = 16          # structures per worker process (serial runs)
+    mlw_stages:          List[Dict[str, Any]] = field(default_factory=lambda: [
+        {"type": "minimize"}])
+    mlw_frames_every:    int   = 0           # save every n-th step as training data; 0 = off
+    mlw_timeout:         int   = 0           # s per worker process; 0 = no limit
+
     # --- BACKEND: oracle ---
     # Scores a structure by its fingerprint distance to a reference, to test
     # searches without an energy model (cryal/backends/oracle.py).
@@ -505,6 +524,45 @@ def _stages(path, v):
     return out
 
 
+_MLW_NPT = {"temperature", "pressure", "steps", "timestep", "taut", "taup",
+            "compressibility"}
+
+
+def _mlw_stages(path, v):
+    """[backend.mlip_worker] stages: { type = "minimize" } or { type = "npt", ... }."""
+    if not isinstance(v, list) or not v:
+        _fail(path, v, "a list of tables, e.g. [{ type = \"minimize\" }]")
+    out = []
+    for i, st in enumerate(v):
+        here = f"{path}[{i}]"
+        if not isinstance(st, dict) or "type" not in st:
+            _fail(here, st, "a table with type = \"minimize\" or \"npt\"")
+        kind = st["type"]
+        if kind == "minimize":
+            extra = sorted(set(st) - {"type"})
+            if extra:
+                raise ValueError(f"{here}: a minimize stage takes no other key (its "
+                                 f"settings are [relaxation]'s); unknown: {', '.join(extra)}")
+            out.append({"type": "minimize"})
+        elif kind == "npt":
+            extra = sorted(set(st) - _MLW_NPT - {"type"})
+            missing = sorted({"temperature", "pressure", "steps"} - set(st))
+            if extra or missing:
+                raise ValueError(f"{here}: an npt stage needs temperature, pressure and "
+                                 "steps, and may give timestep, taut, taup, compressibility"
+                                 + (f"; unknown: {', '.join(extra)}" if extra else "")
+                                 + (f"; missing: {', '.join(missing)}" if missing else ""))
+            d = {"type": "npt", "steps": _positive_int(f"{here}.steps", st["steps"]),
+                 "pressure": _float(f"{here}.pressure", st["pressure"])}
+            for k in ("temperature", "timestep", "taut", "taup", "compressibility"):
+                if k in st:
+                    d[k] = _positive(f"{here}.{k}", st[k])
+            out.append(d)
+        else:
+            _fail(f"{here}.type", kind, "\"minimize\" or \"npt\"")
+    return out
+
+
 def _positive_int_or_zero(path, v):
     v = _int(path, v)
     if v < 0:
@@ -638,6 +696,21 @@ _SCHEMA = {
         "fmax":                 ("nva_fmax", _positive),
         "max_steps":            ("nva_max_steps", _positive_int),
         "timeout":              ("nva_timeout", _positive_int_or_zero),
+    },
+    "backend.mlip_worker": {
+        "python":               ("mlw_python", _str),
+        "preset":               ("mlw_preset", _str),
+        "model":                ("mlw_model", _str),
+        "head":                 ("mlw_head", _str),
+        "dispersion":           ("mlw_dispersion", _choice("none", "d3bj")),
+        "dispersion_xc":        ("mlw_dispersion_xc", _str),
+        "device":               ("mlw_device", _str),
+        "dtype":                ("mlw_dtype", _choice("float64", "float32")),
+        "kwargs":               ("mlw_kwargs", _table),
+        "batch_size":           ("mlw_batch_size", _positive_int),
+        "stages":               ("mlw_stages", _mlw_stages),
+        "frames_every":         ("mlw_frames_every", _positive_int_or_zero),
+        "timeout":              ("mlw_timeout", _positive_int_or_zero),
     },
     "backend.oracle": {
         "reference":            ("oracle_reference", _str),
@@ -836,11 +909,13 @@ def _apply(doc: dict, cfg: Config, prefix: str = "") -> None:
 
 #: The sections whose keys configure a backend. A level sets all of them.
 _BACKEND_SECTIONS = ("backend", "backend.lammps", "backend.ase", "backend.uma",
-                     "backend.nvalchemi", "backend.oracle", "relaxation")
+                     "backend.nvalchemi", "backend.mlip_worker", "backend.oracle",
+                     "relaxation")
 
 #: [level.<table>] -> the section whose keys it takes.
 _LEVEL_TABLES = {"lammps": "backend.lammps", "ase": "backend.ase",
                  "uma": "backend.uma", "nvalchemi": "backend.nvalchemi",
+                 "mlip_worker": "backend.mlip_worker",
                  "oracle": "backend.oracle", "relaxation": "relaxation"}
 
 
@@ -1016,7 +1091,7 @@ def load_config(filepath: str = "cryal.toml") -> Config:
         if why:
             raise ValueError(f"parallel.local_gpus: {why} — it needs an engine that "
                              "starts each relaxation as a process of its own "
-                             '(engine = "lammps_mace")')
+                             '(engine = "lammps_mace" or "mlip_worker")')
 
     # --- Validate required files ---
     if not os.path.exists(cfg.molecule_file):

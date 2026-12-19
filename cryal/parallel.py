@@ -118,6 +118,9 @@ def atoms_to_dict(atoms: Atoms) -> dict:
     # worker and through the cycle plan, to the database record.
     if "level_energies" in atoms.info:
         d["level_energies"] = [float(e) for e in atoms.info["level_energies"]]
+    # What model relaxed it (mlip_worker), so that the server can check it.
+    if atoms.info.get("mlip_identity"):
+        d["mlip_identity"] = atoms.info["mlip_identity"]
     return d
 
 
@@ -127,6 +130,8 @@ def atoms_from_dict(d: dict) -> Atoms:
                   cell=d["cell"], pbc=d.get("pbc", True))
     if "level_energies" in d:
         atoms.info["level_energies"] = list(d["level_energies"])
+    if d.get("mlip_identity"):
+        atoms.info["mlip_identity"] = dict(d["mlip_identity"])
     return atoms
 
 

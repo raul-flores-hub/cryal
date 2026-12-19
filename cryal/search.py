@@ -227,6 +227,8 @@ def run_search(cfg: Config, strategy: Strategy):
 
     backend = get_backend(cfg, logger)
     logger.info(f"Energy backend: {backend.describe()}")
+    for w in backend.warnings():
+        logger.warning(f"  {w}")
     ref_bonds = get_reference_bonds(cfg.molecule_file, cfg.integrity_max_bond_ratio) \
         if cfg.check_molecular_integrity else []
     pool = build_pool(cfg, backend, logger)

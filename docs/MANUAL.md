@@ -464,7 +464,7 @@ key is left out. Where the shipped `cryal.toml` sets something else, it says
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `engine` | string | `"lammps_mace"` | `"lammps_mace"` (external LAMMPS with MACE-OFF23, the published run), `"ase"` (any ASE calculator, in process), `"uma"` (Meta's UMA, in process), `"nvalchemi"` (NVIDIA ALCHEMI Toolkit, batches on one GPU, in its own environment), `"oracle"` (no energy: the distance to a known structure, to test searches; below) |
+| `engine` | string | `"lammps_mace"` | `"lammps_mace"` (external LAMMPS with MACE-OFF23, the published run), `"ase"` (any ASE calculator, in process), `"uma"` (Meta's UMA, in process), `"nvalchemi"` (NVIDIA ALCHEMI Toolkit, batches on one GPU, in its own environment), `"mlip_worker"` (a machine-learned potential in its own environment, through a preset per family; below), `"oracle"` (no energy: the distance to a known structure, to test searches; below) |
 | `energy_sanity_max` | number or `false` | `-100.0` | total energies (eV per cell) above this count as a failed relaxation; `false` switches the check off. Calibrated for MACE-OFF: another potential's zero of energy may need another value |
 
 Energies from different engines or potentials are not comparable: never merge
@@ -544,6 +544,83 @@ nvalchemi, once in 27. Keep one engine for a whole search. Not available with
 | `max_steps` | integer ≥ 1 | `10000` | L-BFGS steps; a structure that does not reach `fmax` is kept, and the log counts them |
 | `timeout` | integer ≥ 0 | `0` | seconds for one batch; `0` = no limit |
 
+### `[backend.mlip_worker]` — read when `engine = "mlip_worker"`
+
+A machine-learned potential that lives in an environment of its own. Every
+family pins its own torch (UMA/fairchem, the MACE foundation models, SevenNet,
+DeePMD), so none can share an environment with the others nor with the one
+CrYAL and LAMMPS run in. CrYAL starts `python` (below) as a worker process that
+imports nothing from CrYAL; a **preset** builds the ASE calculator of one family:
+
+| preset | what it loads |
+|---|---|
+| `"ase"` | any ASE calculator installed in that environment: `kwargs = { calculator = "package.module.Name", calculator_kwargs = { ... } }` |
+| `"mace"` | a MACE `.model` file: MACE-OFF, MACE-OMol, MACE-MH-1, a fine-tuned model. A multi-head model needs `head`; the worker checks it against the model's own heads, because `MACECalculator` silently uses the last head when the one asked for does not exist |
+
+`uma`, `mace_polar`, `deepmd` and `sevennet` come next, each with its own
+check against the calculator called directly.
+
+**How candidates reach the worker.** A serial run gives it a cycle's
+candidates in batches of `batch_size`, one process per batch, in
+`steps/batch_<first candidate>/` (`mlip_task.json`, `mlip_result.json`,
+`mlip_worker.log`): the model is loaded once per batch and the structures are
+relaxed one after another. With `[parallel]`, each slot relaxes one candidate in
+a process of its own, in the candidate's step directory, like LAMMPS: so
+`local_gpus` puts each slot on its GPU (the worker's log says which one it
+saw), and a remote worker runs the potential from its own environment
+(`python` may start with `~`, expanded on each machine; a weights file is
+copied to the workers like a LAMMPS input). The model is then loaded once per
+candidate; MACE-OFF23 small loads in about 2 s.
+
+**The relaxation** is `stages`, in order, each from where the previous one
+ended; the last must be a minimization, which uses `[relaxation]` (optimizer,
+`fmax`, `max_steps`, `relax_cell`), as for the `ase` engine. A structure that
+has not reached `fmax` in `max_steps` is discarded, and the end of each cycle
+reports how much of the budget the relaxations needed. An `npt` stage
+(Berendsen, anisotropic cell, in ASE) is available but **not validated**
+against the LAMMPS protocol of the article, and the log says so.
+
+**One model per run.** The worker reports what ran: the preset, the model and
+the sha256 of its weights file, the head, the dispersion, the dtype and the
+version of the family's package (plus torch, ASE and Python). The first record
+of a run writes it to `mlip_identity.json` in `output_dir`, every record keeps
+a short id of it under `mlip` (keyed by `"backend"` or by its level's name), and
+a record — or a resumed run, or a remote worker — with a different model, head,
+dispersion, dtype or package version **stops the run** before its energy enters
+the database. Different torch, ASE or Python versions only warn.
+
+**Training data** (for fine-tuning a potential on the molecule at hand): with
+`frames_every = n`, every n-th step of each relaxation and its last structure
+go to `frames.extxyz` in the candidate's step directory, with the potential's
+energy, forces and stress. `cryal export-training OUTPUT_DIR OUT.extxyz
+[--level NAME] [--kept-only]` gathers them in one file, each frame labelled
+with its step, its level and whether the candidate entered the database
+(`kept`). CrYAL trains nothing: each family's own tool does
+(`mace_run_train`, `dp --pt train ... --finetune`, SevenNet's), and the model
+it produces comes back through `model`. With remote workers, set
+`parallel.fetch_step = true`, or the frames stay on those machines.
+
+Licences of the weights are the user's to accept: the MACE foundation models
+and MACE-OFF are under the Academic Software Licence (non-commercial), DPA-4
+under CC BY-NC 4.0, UMA under the FAIR Chemistry License (registration on
+Hugging Face). CrYAL ships no weights.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `python` | string | `""` | **required**: the interpreter of the potential's environment, e.g. `"~/mace-foundations/bin/python"` |
+| `preset` | string | `""` | **required**: `"ase"` or `"mace"` (above) |
+| `model` | string | `""` | the weights file; required by every preset but `"ase"` |
+| `head` | string | `""` | the head of a multi-head model; required when the model has more than one |
+| `dispersion` | `"none"` or `"d3bj"` | — | **required, no default**: `"none"` when the training data already include dispersion (MACE-OFF, MACE-OMol, UMA `omc`) or none is wanted; `"d3bj"` adds D3(BJ) with torch-dftd, as `mace_mp` does |
+| `dispersion_xc` | string | `""` | with `"d3bj"`, required: the functional the model was trained on (`"pbe"` for PBE-trained heads) |
+| `device` | string | `"cuda"` | |
+| `dtype` | `"float64"` or `"float32"` | `"float64"` | float32 total energies of a few hundred atoms are past its resolution (the log warns) |
+| `kwargs` | table | `{}` | extra keyword arguments for the preset's calculator (for `"ase"`: `calculator` and `calculator_kwargs`) |
+| `batch_size` | integer ≥ 1 | `16` | candidates per worker process in a serial run |
+| `stages` | list of tables | `[{ type = "minimize" }]` | `{ type = "minimize" }` (settings from `[relaxation]`) or `{ type = "npt", temperature = K, pressure = bar, steps = n }` with optional `timestep` (fs, 0.5), `taut` (fs, 100), `taup` (fs, 1000), `compressibility` (1/bar, 1e-4); the last stage must be a minimization |
+| `frames_every` | integer ≥ 0 | `0` | save every n-th step as training data; `0` = off |
+| `timeout` | integer ≥ 0 | `0` | seconds for one worker process; `0` = no limit |
+
 ### `[backend.oracle]` — read when `engine = "oracle"`
 
 A bench for searches, not a way to predict crystals. It relaxes nothing: a
@@ -571,7 +648,7 @@ errors deciding the outcome (the "oracle" fitness of GAmuza: Kadan et al.,
 - Set `energy_sanity_max = false` (or at least `scale`): the scores are
   positive, and the default bound would reject them all.
 
-### `[relaxation]` — read by the `ase` and `uma` engines
+### `[relaxation]` — read by the `ase`, `uma` and `mlip_worker` engines
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -1058,7 +1135,7 @@ environment sees; the run warns about it. The run log lists which slot runs on
 which GPU.
 
 It needs an engine that starts every relaxation as a process of its own:
-`lammps_mace`, or a `[[level]]` chain whose levels all are. The in-process
+`lammps_mace`, `mlip_worker`, or a `[[level]]` chain whose levels all are. The in-process
 engines (`ase`, `uma`) and `nvalchemi` are refused. Remote workers are not
 affected; for a remote machine with several GPUs, declare each GPU as a worker
 of its own whose interpreter sets `CUDA_VISIBLE_DEVICES`.
@@ -1073,7 +1150,9 @@ Everything goes to `general.output_dir`:
 |---|---|
 | `cryal.log` | the run's log: configuration summary, every candidate, per-cycle summaries |
 | `database.json` | one record per relaxed structure (below); saved after every evaluation (a parallel batch: at its end) |
-| `steps/batch_*/` | `nvalchemi` only: each batch's `task.json`, `result.json` and `worker.log` |
+| `steps/batch_*/` | `nvalchemi` and `mlip_worker` (serial runs): each batch's task, result and worker log |
+| `mlip_identity.json` | `mlip_worker`: what model ran, per level, which every later record and a resume are checked against |
+| `steps/*/frames.extxyz` | `mlip_worker` with `frames_every`: labelled frames for fine-tuning (`cryal export-training`) |
 | `cycle_in_progress.json` | while a cycle runs: its candidates, written before any is evaluated, and each one's outcome as it arrives. Removed when the cycle ends |
 | `cycles.json` | every finished cycle, with how many candidates it planned and kept |
 | `structures/` | the relaxed structure of every record, as CIF |
@@ -1087,7 +1166,9 @@ Everything goes to `general.output_dir`:
 Every record has `id`, `cycle`, `source`, `space_group`, `energy` (eV per
 cell), `density`, `volume`, `a`, `b`, `c`, `alpha`, `beta`, `gamma`, `cif_path`,
 `n_chpi` and `space_group_relaxed`; with `[[level]]`, also `level_energies`
-(every level's energy, in order; `energy` is the last).
+(every level's energy, in order; `energy` is the last); with `mlip_worker`, `mlip`
+(a short id of the model that relaxed it, per level; the full identity is in
+`mlip_identity.json`).
 
 `space_group` is the group the candidate was **generated** in (`null` for
 seeds, perturbations and the other searches' candidates).

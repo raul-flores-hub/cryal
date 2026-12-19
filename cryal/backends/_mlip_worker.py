@@ -1,0 +1,345 @@
+# Copyright 2026 Raúl Rodolfo Flores Mena
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+_mlip_worker.py — relax crystals with a machine-learned potential from another environment.
+
+Run by cryal/backends/mlip_worker.py with the interpreter of the environment
+where the potential is installed, never imported by CrYAL:
+
+    <backend.mlip_worker.python> -I _mlip_worker.py task.json result.json
+
+It imports nothing from CrYAL, so that environment needs only the potential's
+own package, torch and ASE. Each family of potentials pins its own torch, and
+they cannot share one environment with each other or with CrYAL's LAMMPS.
+
+task.json names a *preset* — how to build the ASE calculator of one family —
+the model, its head, the dispersion correction and the relaxation; then the
+structures. result.json gets the identity of what actually ran (package
+versions, the sha256 of the weights file) and, for each structure in order, its
+status, relaxed geometry, energy, steps and residual force.
+
+Presets:
+  ase   any ASE calculator by dotted path: kwargs.calculator = "pkg.module.Name",
+        kwargs.calculator_kwargs = {...}. For calculators no preset covers.
+  mace  a MACE .model file (MACE-OFF, MACE-OMol, MACE-MH-1, a fine-tuned model).
+        The head is checked here against the model's own heads: MACECalculator
+        falls back to the last head, with only a logged warning, when the one
+        asked for does not exist — a different model, silently.
+
+Dispersion is never implied: "none", or "d3bj" with the functional the model was
+trained on (dispersion_xc), added with torch-dftd as mace_mp does.
+
+The relaxation is a list of stages, run in order, each from where the previous
+one ended:
+  {"type": "minimize"}  optimizer + FrechetCellFilter (or positions only) to fmax
+  {"type": "npt", "temperature": K, "pressure": bar, "steps": n, "timestep": fs,
+   "taut": fs, "taup": fs, "compressibility": 1/bar}
+                        Berendsen NPT with an anisotropic cell (ASE); not validated
+                        against the LAMMPS protocol of the article.
+The last stage is a minimization (checked by CrYAL), so the energy is that of a
+minimum, and a structure that does not reach fmax in max_steps is reported as not
+converged rather than kept.
+
+Frames (training data for fine-tuning): with frames.every = n > 0, every n-th
+step of every stage, and the final structure, are appended to the structure's
+frames_path as extended XYZ with energy, forces and stress.
+"""
+
+import hashlib
+import importlib
+import json
+import os
+import platform
+import sys
+import time
+import traceback
+
+PROTOCOL_VERSION = 1
+
+#: The distribution behind each preset, whose version is part of the identity.
+FAMILY_PACKAGE = {"ase": None, "mace": "mace-torch"}
+OPTIMIZERS = ("FIRE", "BFGS", "LBFGS", "BFGSLineSearch", "GPMin")
+
+
+# ---------------------------------------------------------------------------
+# Identity
+# ---------------------------------------------------------------------------
+
+def _version(dist):
+    try:
+        from importlib.metadata import version
+        return version(dist)
+    except Exception:
+        return None
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def identity(task, head_used):
+    """What ran: enough to tell two energy models apart, and to reproduce one."""
+    model = task.get("model") or ""
+    family = FAMILY_PACKAGE.get(task["preset"])
+    kw = task.get("kwargs") or {}
+    return {
+        "preset": task["preset"],
+        "model": model,
+        "model_sha256": sha256_of(model) if model and os.path.isfile(model) else None,
+        "calculator": kw.get("calculator") if task["preset"] == "ase" else None,
+        "head": head_used,
+        "dispersion": task["dispersion"],
+        "dispersion_xc": task.get("dispersion_xc") or None,
+        "dtype": task.get("dtype"),
+        "family_version": _version(family) if family else None,
+        "packages": {d: _version(d) for d in ("torch", "ase", "torch-dftd")},
+        "python": platform.python_version(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Presets: task -> (calculator, head actually used)
+# ---------------------------------------------------------------------------
+
+def _import_dotted(path):
+    module, _, attr = path.rpartition(".")
+    if not module:
+        raise ValueError(f"kwargs.calculator must be a dotted path, got {path!r}")
+    return getattr(importlib.import_module(module), attr)
+
+
+def build_ase(task):
+    kw = task.get("kwargs") or {}
+    if not kw.get("calculator"):
+        raise ValueError('preset "ase" needs kwargs.calculator = "package.module.Name"')
+    factory = _import_dotted(kw["calculator"])
+    return factory(**(kw.get("calculator_kwargs") or {})), task.get("head") or None
+
+
+def build_mace(task):
+    import torch  # noqa: F401  (fails early and clearly if torch is missing)
+    from mace.calculators import MACECalculator
+    model = task["model"]
+    if not os.path.isfile(model):
+        raise FileNotFoundError(f"MACE model file not found: {model}")
+    loaded = torch.load(model, map_location="cpu", weights_only=False)
+    heads = list(getattr(loaded, "heads", None) or ["Default"])
+    del loaded
+    head = task.get("head") or None
+    if head is None:
+        if len(heads) > 1:
+            raise ValueError(f"this MACE model has {len(heads)} heads ({', '.join(heads)}); "
+                             "name one with head = \"...\"")
+        head = heads[0]
+    elif head not in heads:
+        raise ValueError(f"head {head!r} is not one of this model's heads: "
+                         f"{', '.join(heads)}")
+    kw = dict(task.get("kwargs") or {})
+    calc = MACECalculator(model_paths=model, device=task["device"],
+                          default_dtype=task["dtype"], head=head, **kw)
+    return calc, head
+
+
+PRESETS = {"ase": build_ase, "mace": build_mace}
+
+
+def with_dispersion(calc, task):
+    if task["dispersion"] == "none":
+        return calc
+    if task["dispersion"] != "d3bj":
+        raise ValueError(f"dispersion must be \"none\" or \"d3bj\", got {task['dispersion']!r}")
+    from ase import units
+    from ase.calculators.mixing import SumCalculator
+    from torch_dftd.torch_dftd3_calculator import TorchDFTD3Calculator
+    d3 = TorchDFTD3Calculator(device=task["device"], damping="bj",
+                              xc=task["dispersion_xc"], cutoff=40.0 * units.Bohr)
+    return SumCalculator([calc, d3])
+
+
+# ---------------------------------------------------------------------------
+# Relaxation
+# ---------------------------------------------------------------------------
+
+def atoms_from_dict(d):
+    from ase import Atoms
+    return Atoms(symbols=d["symbols"], positions=d["positions"], cell=d["cell"],
+                 pbc=d.get("pbc", True))
+
+
+def atoms_to_dict(a):
+    return {"symbols": list(a.get_chemical_symbols()),
+            "positions": a.get_positions().tolist(),
+            "cell": a.cell.array.tolist(),
+            "pbc": [bool(x) for x in a.pbc]}
+
+
+class Frames:
+    """Every n-th configuration, with energy, forces and stress, as extended XYZ."""
+
+    def __init__(self, path, every):
+        self.path, self.every, self.count = path, int(every or 0), 0
+        if self.path and self.every > 0 and os.path.exists(self.path):
+            os.remove(self.path)
+
+    @property
+    def on(self):
+        return bool(self.path) and self.every > 0
+
+    def write(self, atoms, stage):
+        if not self.on:
+            return
+        from ase.calculators.singlepoint import SinglePointCalculator
+        from ase.io import write
+        snap = atoms.copy()
+        results = {"energy": atoms.get_potential_energy(), "forces": atoms.get_forces()}
+        try:
+            results["stress"] = atoms.get_stress()
+        except Exception:
+            pass
+        snap.calc = SinglePointCalculator(snap, **results)
+        snap.info["stage"] = stage
+        write(self.path, snap, format="extxyz", append=True)
+        self.count += 1
+
+
+def max_force(target):
+    import numpy as np
+    f = target.get_forces()
+    return float(np.sqrt((f ** 2).sum(axis=1).max()))
+
+
+def run_minimize(work, mini, frames, stage_name, log_path):
+    from ase import optimize
+    from ase.filters import FrechetCellFilter
+    target = FrechetCellFilter(work) if mini.get("relax_cell", True) else work
+    opt = getattr(optimize, mini.get("optimizer", "FIRE"))(target, logfile=log_path,
+                                                          trajectory=None)
+    if frames.on:
+        opt.attach(lambda: frames.write(work, stage_name), interval=frames.every)
+    converged = bool(opt.run(fmax=float(mini["fmax"]), steps=int(mini["max_steps"])))
+    return converged, opt.get_number_of_steps(), max_force(target)
+
+
+def run_npt(work, st, frames, stage_name):
+    from ase import units
+    from ase.md.nptberendsen import Inhomogeneous_NPTBerendsen
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+    MaxwellBoltzmannDistribution(work, temperature_K=float(st["temperature"]))
+    dyn = Inhomogeneous_NPTBerendsen(
+        work, timestep=float(st.get("timestep", 0.5)) * units.fs,
+        temperature_K=float(st["temperature"]),
+        pressure_au=float(st["pressure"]) * units.bar,
+        taut=float(st.get("taut", 100.0)) * units.fs,
+        taup=float(st.get("taup", 1000.0)) * units.fs,
+        compressibility_au=float(st.get("compressibility", 1e-4)) / units.bar)
+    if frames.on:
+        dyn.attach(lambda: frames.write(work, stage_name), interval=frames.every)
+    dyn.run(int(st["steps"]))
+
+
+def relax_one(atoms, calc, task, frames_path, log_path):
+    import numpy as np
+    work = atoms.copy()
+    work.calc = calc
+    mini = task["minimize"]
+    frames = Frames(frames_path, (task.get("frames") or {}).get("every", 0))
+    converged, steps, fmax = False, 0, None
+    for k, st in enumerate(task["stages"], 1):
+        name = f"{k}:{st['type']}"
+        if st["type"] == "minimize":
+            converged, n, fmax = run_minimize(work, mini, frames, name, log_path)
+            steps += n
+        elif st["type"] == "npt":
+            run_npt(work, st, frames, name)
+            steps += int(st["steps"])
+            if not np.all(np.isfinite(work.get_positions())):
+                return {"status": "failed", "reason": f"stage {name}: non-finite coordinates"}
+        else:
+            raise ValueError(f"unknown stage type {st['type']!r}")
+    energy = float(work.get_potential_energy())
+    if frames.on:
+        frames.write(work, "final")
+    out = {"steps": steps, "fmax": fmax, "frames": frames.count, "converged": converged}
+    if not np.isfinite(energy):
+        return dict(out, status="failed", reason="non-finite energy")
+    if not converged:
+        left = f"{fmax:.3f}" if fmax is not None else "unknown"
+        return dict(out, status="failed",
+                    reason=(f"not converged: spent the relaxation.max_steps budget of "
+                            f"{mini['max_steps']} with fmax {left} eV/Å still above the "
+                            f"{mini['fmax']} target"))
+    return dict(out, status="ok", energy=energy, atoms=atoms_to_dict(work))
+
+
+# ---------------------------------------------------------------------------
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: _mlip_worker.py task.json result.json", file=sys.stderr)
+        return 2
+    task_path, result_path = argv
+    t0 = time.time()
+    with open(task_path) as f:
+        task = json.load(f)
+    if task.get("version") != PROTOCOL_VERSION:
+        raise ValueError(f"task protocol {task.get('version')} != worker {PROTOCOL_VERSION}")
+    if task["preset"] not in PRESETS:
+        raise ValueError(f"preset {task['preset']!r} is not available in this worker; "
+                         f"it knows: {', '.join(PRESETS)}")
+
+    calc, head = PRESETS[task["preset"]](task)
+    calc = with_dispersion(calc, task)
+    ident = identity(task, head)
+    t_load = time.time() - t0
+    print(f"preset {task['preset']}, head {head}, dispersion {task['dispersion']}; "
+          f"loaded in {t_load:.1f} s; CUDA_VISIBLE_DEVICES="
+          f"{os.environ.get('CUDA_VISIBLE_DEVICES', '(unset)')}", flush=True)
+
+    here = os.path.dirname(os.path.abspath(result_path))
+    results = []
+    for s in task["structures"]:
+        ts = time.time()
+        log_path = os.path.join(here, f"relax_{s['name']}.log")
+        try:
+            r = relax_one(atoms_from_dict(s["atoms"]), calc, task,
+                          s.get("frames_path"), log_path)
+        except Exception as e:
+            r = {"status": "failed", "reason": f"relaxation failed — {type(e).__name__}: {e}"}
+        r["name"] = s["name"]
+        r["seconds"] = time.time() - ts
+        results.append(r)
+        print(f"{s['name']}: {r['status']} in {r['seconds']:.1f} s"
+              + (f", E = {r['energy']:.6f} eV" if r.get("energy") is not None else "")
+              + (f" ({r['reason']})" if r.get("reason") else ""), flush=True)
+
+    payload = {"version": PROTOCOL_VERSION, "identity": ident, "results": results,
+               "load_s": t_load, "total_s": time.time() - t0}
+    tmp = result_path + ".part"
+    with open(tmp, "w") as f:
+        json.dump(payload, f)
+    os.replace(tmp, result_path)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception:
+        traceback.print_exc()
+        sys.exit(1)

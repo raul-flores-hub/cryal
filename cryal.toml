@@ -36,6 +36,7 @@ algorithm   = "bach"                  # the search:
 #   "lammps_mace"  external LAMMPS process driving MACE-OFF23 (the published run)
 #   "ase"          in-process relaxation with any ASE calculator; see [backend.ase]
 #   "uma"          in-process relaxation with UMA (fairchem); see [backend.uma]
+#   "mlip_worker"  a potential in an environment of its own; see [backend.mlip_worker]
 # Omitting the key means "lammps_mace".
 engine            = "lammps_mace"
 energy_sanity_max = -100.0            # eV per cell; energies above this = failed relaxation (false disables)
@@ -78,6 +79,20 @@ species = ["C", "H"]                  # element order for LAMMPS atom types; mus
 # device             = "cuda"         # "cuda" or "cpu"
 # inference_settings = "default"      # "default" or a preset name; do NOT build
 #                                     # an InferenceSettings object by hand
+
+# [backend.mlip_worker]
+# Only read when engine = "mlip_worker". The potential runs in a worker process
+# started with the interpreter of its own environment, so its torch never meets
+# CrYAL's. The minimization uses [relaxation]. Off by default; docs/MANUAL.md
+# has every key.
+# python        = "~/mace-foundations/bin/python"   # ~ is expanded on each machine
+# preset        = "mace"              # "mace" (a .model file) or "ase" (dotted path in kwargs)
+# model         = "/models/mace-mh-1.model"
+# head          = "omol"              # required when the model has several heads
+# dispersion    = "none"              # MANDATORY, no default: "none" or "d3bj"
+# dispersion_xc = "pbe"               # with "d3bj": the functional the model was trained on
+# batch_size    = 16                  # candidates per worker process (serial runs)
+# frames_every  = 0                   # > 0 saves labelled frames for `cryal export-training`
 
 # [relaxation]
 # The in-process relaxation, shared by the "ase" and "uma" engines; the

@@ -89,6 +89,7 @@ from . import lammps_mace   # noqa: E402,F401
 from . import ase_calculator  # noqa: E402,F401
 from . import uma           # noqa: E402,F401
 from . import nvalchemi     # noqa: E402,F401
+from . import mlip_worker   # noqa: E402,F401
 from . import levels        # noqa: E402,F401
 from . import oracle        # noqa: E402,F401
 

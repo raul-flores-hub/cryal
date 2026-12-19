@@ -103,6 +103,11 @@ class LevelledBackend(EnergyBackend):
         from ..config import level_config
         self.levels = [(lv["name"], get_backend(level_config(cfg, i), logger))
                        for i, lv in enumerate(cfg.levels)]
+        # Backends that report what model ran (mlip_worker) file it under
+        # their level's name.
+        for name, b in self.levels:
+            if hasattr(b, "label"):
+                b.label = name
         # The chain is no safer to run twice in one process than its least
         # safe level, and it is batched as soon as one level is.
         self.thread_safe = all(b.thread_safe for _, b in self.levels)
@@ -169,7 +174,9 @@ class LevelledBackend(EnergyBackend):
 
     @classmethod
     def is_batched(cls, cfg) -> bool:
-        return any(getattr(sub, "batched", False) for _, _, sub, _ in cls._each(cfg))
+        return any(sub.is_batched(sub_cfg) if hasattr(sub, "is_batched")
+                   else getattr(sub, "batched", False)
+                   for _, _, sub, sub_cfg in cls._each(cfg))
 
     @classmethod
     def gpu_choosers(cls, cfg):
@@ -182,6 +189,10 @@ class LevelledBackend(EnergyBackend):
 
     def relaxation_budget(self):
         return self._budget
+
+    def warnings(self) -> list:
+        return [f"{self._label(k, name)}: {w}"
+                for k, (name, b) in enumerate(self.levels, 1) for w in b.warnings()]
 
     def describe(self) -> str:
         n = len(self.levels)
@@ -211,9 +222,12 @@ class LevelledBackend(EnergyBackend):
         return relaxed, energy, None
 
     @staticmethod
-    def _finish(atoms, energies):
+    def _finish(atoms, energies, identities=None):
         out = atoms.copy()
         out.info["level_energies"] = [float(e) for e in energies]
+        out.info.pop("mlip_identity", None)
+        if identities:
+            out.info["mlip_identity"] = dict(identities)
         return out, energies[-1]
 
     def evaluate(self, atoms, step_dir: str, ref_bonds, mol_size: int, logger=None):
@@ -228,7 +242,7 @@ class LevelledBackend(EnergyBackend):
         if not check_bond_integrity(atoms):
             return self._reject(logger, "rejected before relaxation — atomic "
                                         "overlap < 0.8 Å (would explode)")
-        current, energies = atoms, []
+        current, energies, idents = atoms, [], {}
         for k, (name, sub) in enumerate(self.levels, 1):
             here = level_dir(step_dir, k, name)
             os.makedirs(here, exist_ok=True)
@@ -242,9 +256,10 @@ class LevelledBackend(EnergyBackend):
                 return self._reject(logger, why)
             if logger:
                 logger.debug(f"  {self._label(k, name)}: E = {energy:.6f} eV")
+            idents.update(relaxed.info.get("mlip_identity") or {})
             current = relaxed
             energies.append(energy)
-        return self._finish(current, energies)
+        return self._finish(current, energies, idents)
 
     def evaluate_batch(self, atoms_list, step_dirs, ref_bonds, mol_size: int,
                        logger=None):
@@ -255,14 +270,14 @@ class LevelledBackend(EnergyBackend):
         """
         logger = logger or self.logger
         results = [None] * len(atoms_list)
-        current, energies = {}, {}
+        current, energies, idents = {}, {}, {}
         for i, (atoms, step_dir) in enumerate(zip(atoms_list, step_dirs)):
             os.makedirs(step_dir, exist_ok=True)
             if not check_bond_integrity(atoms):
                 results[i] = (None, None, "rejected before relaxation — atomic "
                                           "overlap < 0.8 Å (would explode)")
             else:
-                current[i], energies[i] = atoms, []
+                current[i], energies[i], idents[i] = atoms, [], {}
         for k, (name, sub) in enumerate(self.levels, 1):
             todo = sorted(current)
             if not todo:
@@ -280,10 +295,11 @@ class LevelledBackend(EnergyBackend):
                     results[i] = (None, None, why)
                     del current[i]
                 else:
+                    idents[i].update(relaxed.info.get("mlip_identity") or {})
                     current[i] = relaxed
                     energies[i].append(energy)
         for i, atoms in current.items():
-            relaxed, energy = self._finish(atoms, energies[i])
+            relaxed, energy = self._finish(atoms, energies[i], idents[i])
             results[i] = (relaxed, energy, None)
         return results
 

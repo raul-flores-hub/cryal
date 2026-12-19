@@ -201,6 +201,9 @@ backends, distributed relaxations and the alternative searches; a 1.1.0
 | `cryal/backends/uma.py` | UMA as a named backend, with its mandatory task |
 | `cryal/backends/nvalchemi.py` | batched relaxation with NVIDIA ALCHEMI Toolkit, through a worker process |
 | `cryal/backends/_nvalchemi_worker.py` | that worker: runs in the nvalchemi environment, imports nothing from CrYAL |
+| `cryal/backends/mlip_worker.py` | machine-learned potentials in environments of their own, through a worker process; one model per run |
+| `cryal/backends/_mlip_worker.py` | that worker: a preset per family of potentials, imports nothing from CrYAL |
+| `cryal/training.py` | `cryal export-training`: the labelled frames a run saved, in one file for fine-tuning |
 | `cryal/parallel.py` | distributing a cycle's candidates over several machines |
 | `cryal/_remote_worker.py` | what runs on a worker: one candidate, one verdict |
 | `cryal/chpi_optimizer.py` | optional geometric CH–π contact optimizer |
@@ -466,6 +469,7 @@ and returns its energy:
 | `ase` | in-process relaxation with any ASE calculator, named by dotted path |
 | `uma` | in-process relaxation with Meta's UMA (`fairchem-core`) |
 | `nvalchemi` | batches of candidates relaxed together on one GPU by NVIDIA ALCHEMI Toolkit, in an environment of its own |
+| `mlip_worker` | a machine-learned potential in an environment of its own (presets `ase`, `mace`), batched in serial runs and one candidate per slot with `[parallel]` |
 
 Omitting the key means `lammps_mace`, so every input written before backends
 existed — including the one archived with `v1.0.0` — keeps its exact meaning.
@@ -515,6 +519,31 @@ On 30 candidates of the TMPA-An crystal it took 35 s per structure against
 faster LAMMPS: the two ended in the same structure once in 27, where LAMMPS
 against itself did 10 times out of 10. Keep one engine for a whole search.
 Installation, the protocol and every key: docs/MANUAL.md, `[backend.nvalchemi]`.
+
+### mlip_worker
+
+Any machine-learned potential that needs an environment of its own — the MACE
+foundation models now, UMA, SevenNet and DeePMD next — runs as a worker process
+with that environment's interpreter. A preset builds the family's calculator;
+the head of a multi-head model and the dispersion correction must be named;
+and the run records what model relaxed every structure and refuses to mix two.
+
+```toml
+[backend]
+engine = "mlip_worker"
+
+[backend.mlip_worker]
+python     = "~/mace-foundations/bin/python"
+preset     = "mace"
+model      = "/models/mace-mh-1.model"
+head       = "omol"
+dispersion = "none"
+```
+
+It works as a `[[level]]` (e.g. a search with MACE-OFF23 small in LAMMPS and a
+final minimization with a larger model), with `[parallel]` and `local_gpus`, and
+can save labelled frames for fine-tuning (`cryal export-training`). Every key:
+docs/MANUAL.md, `[backend.mlip_worker]`.
 
 ### UMA
 
