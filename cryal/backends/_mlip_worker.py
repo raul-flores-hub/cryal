@@ -44,6 +44,16 @@ Presets:
         default for crystals (kwargs.pbc_handling overrides it). Charge 0 and spin
         multiplicity 1 are set on every structure (kwargs.charge / kwargs.spin),
         and recorded, rather than left to the package's defaults.
+  deepmd
+        a DeePMD-kit model file (.pt checkpoint or frozen .pt2): DPA-4, DPA-3...
+        A head is required by a multi-task model and refused by a single-task
+        one, which DP() would otherwise ignore silently. Charge 0 and spin
+        multiplicity 1 go to atoms.info["charge_spin"] when the model has a
+        charge/spin embedding (kwargs.charge / kwargs.spin), and giving them to a
+        model without one is an error. kwargs.freeze = true exports the
+        checkpoint to .pt2 first (much faster on a GPU). The network computes in
+        the model's own precision (float32 for DPA-4); the energy comes back in
+        float64, and dtype does not apply.
   uma   Meta's UMA (fairchem-core): model = a registered name ("uma-s-1p2p1") or a
         checkpoint file; head = the task ("omc" for molecular crystals), which
         fairchem checks against the model's tasks. fairchem has no default
@@ -83,7 +93,7 @@ PROTOCOL_VERSION = 1
 
 #: The distribution behind each preset, whose version is part of the identity.
 FAMILY_PACKAGE = {"ase": None, "mace": "mace-torch", "mace_polar": "mace-torch",
-                  "uma": "fairchem-core"}
+                  "deepmd": "deepmd-kit", "uma": "fairchem-core"}
 OPTIMIZERS = ("FIRE", "BFGS", "LBFGS", "BFGSLineSearch", "GPMin")
 
 
@@ -123,7 +133,7 @@ def identity(task, head_used, resolved=None):
         "head": head_used,
         "dispersion": task["dispersion"],
         "dispersion_xc": task.get("dispersion_xc") or None,
-        "dtype": task.get("dtype"),
+        "dtype": resolved.get("dtype", task.get("dtype")),
         "family_version": _version(family) if family else None,
         "packages": {d: _version(d) for d in ("torch", "ase", "torch-dftd")},
         "python": platform.python_version(),
@@ -194,6 +204,33 @@ def build_mace_polar(task):
                         "atoms_info": {"charge": charge, "spin": spin}}
 
 
+def build_deepmd(task):
+    import numpy as np
+    from deepmd.calculator import DP
+    model = task["model"]
+    if not os.path.isfile(model):
+        raise FileNotFoundError(f"DeePMD model file not found: {model}")
+    head = task.get("head") or None
+    kw = dict(task.get("kwargs") or {})
+    given = {k: kw.pop(k) for k in ("charge", "spin") if k in kw}
+    freeze = bool(kw.pop("freeze", False))
+    calc = DP(model, head=head, freeze=freeze, **kw)
+    if head is not None and not getattr(calc.dp.deep_eval, "multi_task", False):
+        raise ValueError(f"head {head!r} given, but this DeePMD model has a single task "
+                         "and DP() would ignore it; remove head")
+    settings = {"freeze": freeze}
+    info = {}
+    if calc.dp.has_chg_spin_ebd():
+        charge, spin = given.get("charge", 0), given.get("spin", 1)
+        settings.update(charge=charge, spin=spin)
+        info["charge_spin"] = np.array([charge, spin])
+    elif given:
+        raise ValueError(f"kwargs {', '.join(given)}: this DeePMD model has no charge/spin "
+                         "embedding and would ignore them")
+    return calc, head, {"checkpoint": model, "settings": settings, "atoms_info": info,
+                        "dtype": "model"}
+
+
 def build_uma(task):
     from fairchem.core import FAIRChemCalculator, pretrained_mlip
     head = task.get("head") or None
@@ -210,7 +247,7 @@ def build_uma(task):
 
 
 PRESETS = {"ase": build_ase, "mace": build_mace, "mace_polar": build_mace_polar,
-           "uma": build_uma}
+           "deepmd": build_deepmd, "uma": build_uma}
 
 
 def with_dispersion(calc, task):

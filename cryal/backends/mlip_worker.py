@@ -83,8 +83,8 @@ PROTOCOL_VERSION = 1
 PYTHON_FLAGS = ("-I",)
 
 #: Presets the worker of this version builds. The design also names
-#: deepmd and sevennet; each arrives with its own validation.
-PRESETS = ("ase", "mace", "mace_polar", "uma")
+#: sevennet; it arrives with its own validation.
+PRESETS = ("ase", "mace", "mace_polar", "deepmd", "uma")
 DISPERSION = ("none", "d3bj")
 IDENTITY_FILE = "mlip_identity.json"
 _WARNED = set()   # (identity file, label) already warned about package versions
@@ -258,6 +258,17 @@ class MlipWorkerBackend(EnergyBackend):
         """What is legal but worth a line in the log."""
         out = []
         c = self.cfg
+        omol = c.mlw_preset == "deepmd" and "omol" in os.path.basename(c.mlw_model).lower()
+        if omol and c.ase_relax_cell:
+            out.append(f"{os.path.basename(c.mlw_model)} looks trained on OMol25 (isolated "
+                       "molecules, no stress labels), and relaxation.relax_cell = true "
+                       "relaxes the cell with its stress")
+        if omol and c.mlw_dispersion == "d3bj":
+            out.append(f"{os.path.basename(c.mlw_model)} looks trained on OMol25, whose "
+                       "ωB97M-V labels already include dispersion: d3bj may count it twice")
+        if c.mlw_preset == "deepmd" and c.mlw_dtype == "float32":
+            out.append("dtype does not apply to deepmd: the model computes in its own "
+                       "precision")
         if c.ase_relax_cell and (c.mlw_preset, c.mlw_head) in NO_STRESS_HEADS:
             out.append(f"{c.mlw_preset} head {c.mlw_head!r} was trained without stress "
                        "labels, and relaxation.relax_cell = true relaxes the cell with "
@@ -265,7 +276,7 @@ class MlipWorkerBackend(EnergyBackend):
         if any(st["type"] == "npt" for st in c.mlw_stages):
             out.append("the npt stages of backend.mlip_worker are not validated against "
                        "the LAMMPS protocol of the article")
-        if c.mlw_dtype == "float32":
+        if c.mlw_dtype == "float32" and c.mlw_preset != "deepmd":
             out.append("dtype float32: total energies of a few hundred atoms are past "
                        "float32 resolution, and rankings may suffer")
         return out

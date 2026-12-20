@@ -23,7 +23,8 @@ MACE-OFF model when ~/.cache/mace/MACE-OFF23_small.model exists; the "uma"
 preset runs on UMA when CRYAL_UMA_PYTHON names an interpreter with fairchem-core
 (and the checkpoint downloaded or downloadable); "mace_polar" runs on MACE-POLAR-1-M
 when CRYAL_MACE_POLAR_PYTHON names an interpreter with mace-torch >= 0.3.16 and
-graph_electrostatics.
+graph_electrostatics; "deepmd" on a DPA-4 OMol model when CRYAL_DEEPMD_PYTHON and
+CRYAL_DEEPMD_MODEL are set.
 """
 
 import contextlib
@@ -59,6 +60,9 @@ MACE_SMALL = os.path.expanduser("~/.cache/mace/MACE-OFF23_small.model")
 UMA_PYTHON = os.environ.get("CRYAL_UMA_PYTHON", "")
 #: An interpreter with mace-torch >= 0.3.16 and graph_electrostatics, for MACE-POLAR-1.
 POLAR_PYTHON = os.environ.get("CRYAL_MACE_POLAR_PYTHON", "")
+#: An interpreter with deepmd-kit, and a DeePMD model with a charge/spin embedding.
+DEEPMD_PYTHON = os.environ.get("CRYAL_DEEPMD_PYTHON", "")
+DEEPMD_MODEL = os.path.expanduser(os.environ.get("CRYAL_DEEPMD_MODEL", ""))
 
 
 def mlw_config(out, **kw):
@@ -219,6 +223,18 @@ class TestConfig(Case):
         with self.assertRaisesRegex(ValueError, "twice"):
             load_config(self.polar('model = "polar-1-m"\ndispersion = "d3bj"\n'
                                    'dispersion_xc = "pbe"\n'))
+
+    def test_deepmd_needs_a_model_file_and_warns_about_omol_models(self):
+        model = os.path.join(self.tmp, "DPA4-Neo-OMol25-test.pt")
+        open(model, "w").close()
+        path = self.toml(f'model = "{model}"\ndispersion = "none"\n')
+        text = open(path).read().replace('preset = "ase"', 'preset = "deepmd"')
+        open(path, "w").write(text)
+        cfg = load_config(path)
+        self.assertTrue(any("OMol25" in w and "stress" in w for w in get_backend(cfg).warnings()))
+        open(path, "w").write(text.replace(model, model + ".missing"))
+        with self.assertRaises(FileNotFoundError):
+            load_config(path)
 
     def test_parallel_and_local_gpus_are_accepted(self):
         cfg = load_config(self.toml('dispersion = "none"\n[parallel]\nenabled = true\n'
@@ -524,6 +540,51 @@ class TestMacePolar(Case):
                                                               os.path.join(self.tmp, "t1")])
         self.assertEqual(r3[0][0].info["mlip_identity"]["backend"]["settings"]["spin"], 3)
         self.assertGreater(abs(r3[0][1] - energy), 1e-6)
+
+
+@unittest.skipUnless(DEEPMD_PYTHON and os.path.isfile(DEEPMD_MODEL),
+                     "set CRYAL_DEEPMD_PYTHON and CRYAL_DEEPMD_MODEL (a DPA-4 OMol model)")
+class TestDeepmd(Case):
+    """The deepmd preset against DP() called directly, same environment."""
+
+    def run_worker(self, tag, **kw):
+        a = crystal()
+        a.symbols = ["C", "O", "C", "O"]
+        base = dict(energy_backend="mlip_worker", mlw_python=DEEPMD_PYTHON,
+                    mlw_preset="deepmd", mlw_model=DEEPMD_MODEL, mlw_dispersion="none",
+                    mlw_device="cpu", ase_fmax=100.0, ase_relax_cell=False)
+        base.update(kw)
+        with mock.patch.object(MLW, "PYTHON_FLAGS", ("-I",)):
+            return a, get_backend(Config(**base)).relax_batch(
+                [a, a.copy()], [os.path.join(self.tmp, f"{tag}0"), os.path.join(self.tmp, f"{tag}1")])
+
+    def test_the_worker_gives_dps_own_energy_with_a_neutral_singlet(self):
+        import subprocess
+        a, out = self.run_worker("s")
+        relaxed, energy, why = out[0]
+        self.assertIsNone(why)
+        ident = relaxed.info["mlip_identity"]["backend"]
+        self.assertEqual(ident["settings"], {"freeze": False, "charge": 0, "spin": 1})
+        self.assertEqual(ident["dtype"], "model")
+        direct = subprocess.run(
+            [DEEPMD_PYTHON, "-I", "-W", "ignore", "-c",
+             "import json,sys\nimport numpy as np\nfrom ase import Atoms\n"
+             "from deepmd.calculator import DP\n"
+             "d=json.loads(sys.argv[1]); a=Atoms(**d); a.info['charge_spin']=np.array([0, 1])\n"
+             "a.calc=DP(sys.argv[2]); print(repr(float(a.get_potential_energy())))",
+             json.dumps({"symbols": a.get_chemical_symbols(), "positions": a.positions.tolist(),
+                         "cell": a.cell.array.tolist(), "pbc": True}), DEEPMD_MODEL],
+            capture_output=True, text=True, timeout=600)
+        self.assertEqual(direct.returncode, 0, direct.stderr[-2000:])
+        self.assertAlmostEqual(energy, float(direct.stdout.strip().splitlines()[-1]), places=4)
+        # The spin reaches the model (its default, 1, would hide a worker that never set it).
+        _, out3 = self.run_worker("t", mlw_kwargs={"spin": 3})
+        self.assertGreater(abs(out3[0][1] - energy), 1e-3)
+
+    def test_a_head_on_a_single_task_model_is_refused_not_ignored(self):
+        _, out = self.run_worker("h", mlw_head="omol")
+        self.assertIsNone(out[0][0])
+        self.assertIn("single task", out[0][2])
 
 
 class TestRemote(Case):
