@@ -558,10 +558,14 @@ imports nothing from CrYAL; a **preset** builds the ASE calculator of one family
 | `"mace"` | a MACE `.model` file: MACE-OFF, MACE-OMol, MACE-MH-1, a fine-tuned model. A multi-head model needs `head`; the worker checks it against the model's own heads, because `MACECalculator` silently uses the last head when the one asked for does not exist |
 | `"mace_polar"` | MACE-POLAR-1, MACE with long-range electrostatics: `model` is `"polar-1-s"`, `"polar-1-m"` or `"polar-1-l"` (downloaded to the MACE cache on first use) or a file. Electrostatics by Ewald sums, `pbc_handling = "pbc"` by default (`kwargs = { pbc_handling = "..." }` chooses another); charge 0 and spin multiplicity 1 are set on every structure (`kwargs` `charge`, `spin`) and recorded. Trained on OMol25 (ωB97M-V, dispersion included): `dispersion = "none"`, `"d3bj"` is refused |
 | `"deepmd"` | a DeePMD-kit model file, `.pt` checkpoint or frozen `.pt2` (DPA-4, DPA-3…). A multi-task model needs `head`; a single-task one refuses it, because `DP()` ignores a head it does not use. Charge 0 and spin multiplicity 1 go to `atoms.info["charge_spin"]` when the model has a charge/spin embedding (DPA-4 OMol25 models do; `kwargs` `charge`, `spin`); giving them to a model without one is an error. `kwargs = { freeze = true }` exports the checkpoint to `.pt2` first, much faster on a GPU. The network computes in the model's precision (float32 for DPA-4) and the energy comes back in float64; `dtype` does not apply. A model whose file name says OMol25 was trained on isolated molecules (no stress labels, dispersion included): relaxing the cell or adding D3 with it is warned about |
+| `"sevennet"` | a SevenNet checkpoint: a keyword the installed `sevenn` knows (`"7net-omni"`, `"7net-0"`, `"7net-mf-ompa"`…; downloaded on first use) or a file. `head` is the modal of a multi-modal model (SevenNet-Omni has 13: `"mpa"`, `"omat24"`, `"omol25_low"`, `"spice"`…), required by it and refused by a single-modal model, which `SevenNetCalculator` would ignore with only a warning. The PBE modals (`mpa`, `omat24`, `matpes_pbe`) have no dispersion: without `"d3bj"` (`dispersion_xc = "pbe"`) the log warns; the `omol25_*` and `spice` modals include it, and `"d3bj"` is refused. The energy is float32 (2.4e-4 eV resolution for a 336-atom cell) |
 | `"uma"` | Meta's UMA (`fairchem-core`): `model` is a registered name (`"uma-s-1p2p1"`) or a checkpoint file; `head` is the task, **required**: `"omc"` for organic molecular crystals (it was trained with dispersion, PBE+D3: `dispersion = "none"`, and `"d3bj"` is refused); `"omol"` was trained without stress labels, and relaxing the cell with it is warned about. fairchem has no default inference mode: `dtype = "float64"` selects `"single_point_fp64"`, `"float32"` `"single_point"`; `kwargs = { inference_settings = "..." }` chooses another. The identity hashes the checkpoint a name resolves to |
 
-`sevennet` comes next, with its own check against the calculator called
-directly (and once the licence of its weights is clear).
+SevenNet's environment, as checked: `python3.12 -m venv ~/sevennet &&
+~/sevennet/bin/pip install "torch<2.16" sevenn==0.13.0 torch-dftd ase`
+(SevenNet-Nano is not in sevenn 0.13.0). Through the worker, SevenNet-Omni
+(`mpa` + D3(BJ), PBE) gives exactly the energy of `SevenNetCalculator` plus
+torch-dftd called directly on 336-atom TMPA-An cells.
 
 DeePMD-kit's environment, as checked: `python3.12 -m venv ~/deepmd &&
 ~/deepmd/bin/pip install "deepmd-kit[torch]==3.2.1" ase` (it pins torch 2.11);
@@ -632,14 +636,17 @@ it produces comes back through `model`. With remote workers, set
 Licences of the weights are the user's to accept: the MACE foundation models
 and MACE-OFF are under the Academic Software Licence (non-commercial), DPA-4
 under CC BY-NC 4.0, UMA under the FAIR Chemistry License (registration on
-Hugging Face). CrYAL ships no weights.
+Hugging Face). SevenNet's code is MIT; its documentation states no licence for
+the pretrained weights and asks users to cite its papers (SevenNet itself,
+doi 10.1021/acs.jctc.4c00190; SevenNet-Omni, doi 10.1038/s41467-026-70195-8;
+https://sevennet.readthedocs.io/en/latest/cite.html). CrYAL ships no weights.
 
 | key | type | default | meaning |
 |---|---|---|---|
 | `python` | string | `""` | **required**: the interpreter of the potential's environment, e.g. `"~/mace-foundations/bin/python"` |
-| `preset` | string | `""` | **required**: `"ase"`, `"mace"`, `"mace_polar"`, `"deepmd"` or `"uma"` (above) |
-| `model` | string | `""` | the weights file (for `"uma"` and `"mace_polar"`, also a registered name); required by every preset but `"ase"` |
-| `head` | string | `""` | the head of a multi-head model, required when the model has more than one; for `"uma"` the task, always required |
+| `preset` | string | `""` | **required**: `"ase"`, `"mace"`, `"mace_polar"`, `"deepmd"`, `"sevennet"` or `"uma"` (above) |
+| `model` | string | `""` | the weights file (for `"uma"`, `"mace_polar"` and `"sevennet"`, also a registered name); required by every preset but `"ase"` |
+| `head` | string | `""` | the head of a multi-head model, required when the model has more than one (SevenNet: the modal); for `"uma"` the task, always required |
 | `dispersion` | `"none"` or `"d3bj"` | — | **required, no default**: `"none"` when the training data already include dispersion (MACE-OFF, MACE-OMol, UMA `omc`) or none is wanted; `"d3bj"` adds D3(BJ) with torch-dftd, as `mace_mp` does |
 | `dispersion_xc` | string | `""` | with `"d3bj"`, required: the functional the model was trained on (`"pbe"` for PBE-trained heads) |
 | `device` | string | `"cuda"` | |

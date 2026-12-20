@@ -87,6 +87,7 @@ species = ["C", "H"]                  # element order for LAMMPS atom types; mus
 # has every key.
 # python        = "~/mace-foundations/bin/python"   # ~ is expanded on each machine
 # preset        = "mace"              # "mace" (a .model file), "mace_polar" ("polar-1-m"…), "deepmd" (.pt/.pt2),
+#                                     # "sevennet" ("7net-omni"; head = modal),
 #                                     # "uma" (name or checkpoint; head = task)
 #                                     # or "ase" (dotted path in kwargs)
 # model         = "/models/mace-mh-1.model"

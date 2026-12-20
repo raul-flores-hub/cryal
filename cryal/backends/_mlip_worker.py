@@ -54,6 +54,12 @@ Presets:
         checkpoint to .pt2 first (much faster on a GPU). The network computes in
         the model's own precision (float32 for DPA-4); the energy comes back in
         float64, and dtype does not apply.
+  sevennet
+        a SevenNet checkpoint: a keyword the installed sevenn knows ("7net-omni",
+        "7net-0", "7net-mf-ompa", ...; downloaded on first use) or a file. head is
+        the modal (fidelity) of a multi-modal model, required by it and refused
+        by a single-modal one, which SevenNetCalculator would otherwise ignore
+        with only a warning. The model computes in float32 (the energy too).
   uma   Meta's UMA (fairchem-core): model = a registered name ("uma-s-1p2p1") or a
         checkpoint file; head = the task ("omc" for molecular crystals), which
         fairchem checks against the model's tasks. fairchem has no default
@@ -93,7 +99,7 @@ PROTOCOL_VERSION = 1
 
 #: The distribution behind each preset, whose version is part of the identity.
 FAMILY_PACKAGE = {"ase": None, "mace": "mace-torch", "mace_polar": "mace-torch",
-                  "deepmd": "deepmd-kit", "uma": "fairchem-core"}
+                  "deepmd": "deepmd-kit", "sevennet": "sevenn", "uma": "fairchem-core"}
 OPTIMIZERS = ("FIRE", "BFGS", "LBFGS", "BFGSLineSearch", "GPMin")
 
 
@@ -231,6 +237,20 @@ def build_deepmd(task):
                         "dtype": "model"}
 
 
+def build_sevennet(task):
+    from sevenn.calculator import SevenNetCalculator
+    from sevenn.util import pretrained_name_to_path
+    model = task["model"]
+    path = model if os.path.isfile(model) else pretrained_name_to_path(model)
+    head = task.get("head") or None
+    kw = dict(task.get("kwargs") or {})
+    calc = SevenNetCalculator(path, device=task["device"], modal=head, **kw)
+    if head is not None and not calc.model.modal_map:
+        raise ValueError(f"modal {head!r} given, but this SevenNet model has a single "
+                         "modality and would ignore it; remove head")
+    return calc, head, {"checkpoint": path, "dtype": "model"}
+
+
 def build_uma(task):
     from fairchem.core import FAIRChemCalculator, pretrained_mlip
     head = task.get("head") or None
@@ -247,7 +267,7 @@ def build_uma(task):
 
 
 PRESETS = {"ase": build_ase, "mace": build_mace, "mace_polar": build_mace_polar,
-           "deepmd": build_deepmd, "uma": build_uma}
+           "deepmd": build_deepmd, "sevennet": build_sevennet, "uma": build_uma}
 
 
 def with_dispersion(calc, task):

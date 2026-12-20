@@ -82,9 +82,9 @@ PROTOCOL_VERSION = 1
 #: not its own directory), so nothing of CrYAL's leaks into it.
 PYTHON_FLAGS = ("-I",)
 
-#: Presets the worker of this version builds. The design also names
-#: sevennet; it arrives with its own validation.
-PRESETS = ("ase", "mace", "mace_polar", "deepmd", "uma")
+#: Presets the worker of this version builds: the five families of the
+#: design (cryal multi-MLIP design v2, G1) and "ase" for anything else.
+PRESETS = ("ase", "mace", "mace_polar", "deepmd", "sevennet", "uma")
 DISPERSION = ("none", "d3bj")
 IDENTITY_FILE = "mlip_identity.json"
 _WARNED = set()   # (identity file, label) already warned about package versions
@@ -95,7 +95,14 @@ STRICT = ("preset", "model", "model_sha256", "settings", "calculator", "head",
 
 #: (preset, head) pairs whose training labels already include dispersion:
 #: adding D3 to them counts it twice. A preset alone covers all its heads.
-DISPERSION_INCLUDED = {("uma", "omc"), ("uma", "omol"), "mace_polar"}
+DISPERSION_INCLUDED = {("uma", "omc"), ("uma", "omol"), "mace_polar",
+                       ("sevennet", "omol25_low"), ("sevennet", "omol25_high"),
+                       ("sevennet", "spice")}
+
+#: (preset, head) pairs trained on PBE without dispersion: a molecular crystal
+#: relaxed with them and no D3 is held together by almost nothing.
+PBE_NO_DISPERSION = {("sevennet", "mpa"), ("sevennet", "omat24"), ("sevennet", "matpes_pbe"),
+                     ("uma", "omat")}
 
 #: Registered names a preset resolves itself (anything else must be a file).
 POLAR_NAMES = ("polar-1-s", "polar-1-m", "polar-1-l")
@@ -106,6 +113,8 @@ def is_named(preset: str, model: str) -> bool:
         return os.sep not in model and not model.endswith(".pt")
     if preset == "mace_polar":
         return model in POLAR_NAMES
+    if preset == "sevennet":
+        return os.sep not in model and model.lower().startswith(("7net-", "sevennet-"))
     return False
 
 #: (preset, head) pairs trained without stress labels: relaxing a cell with
@@ -209,7 +218,9 @@ class MlipWorkerBackend(EnergyBackend):
                                  f"\"{c.mlw_preset}\" — the weights file"
                                  + {"uma": " or a registered name such as \"uma-s-1p2p1\"",
                                     "mace_polar": " or \"polar-1-s\", \"polar-1-m\", "
-                                                  "\"polar-1-l\""}.get(c.mlw_preset, ""))
+                                                  "\"polar-1-l\"",
+                                    "sevennet": " or a sevenn keyword such as \"7net-omni\""
+                                    }.get(c.mlw_preset, ""))
             # UMA and MACE-POLAR also take a registered name, resolved (and
             # downloaded) in the worker; anything else must be a file.
             if not is_named(c.mlw_preset, c.mlw_model) and not os.path.isfile(model_path(c)):
@@ -266,9 +277,13 @@ class MlipWorkerBackend(EnergyBackend):
         if omol and c.mlw_dispersion == "d3bj":
             out.append(f"{os.path.basename(c.mlw_model)} looks trained on OMol25, whose "
                        "ωB97M-V labels already include dispersion: d3bj may count it twice")
-        if c.mlw_preset == "deepmd" and c.mlw_dtype == "float32":
-            out.append("dtype does not apply to deepmd: the model computes in its own "
-                       "precision")
+        if c.mlw_preset in ("deepmd", "sevennet") and c.mlw_dtype == "float32":
+            out.append(f"dtype does not apply to {c.mlw_preset}: the model computes in "
+                       "its own precision")
+        if c.mlw_dispersion == "none" and (c.mlw_preset, c.mlw_head) in PBE_NO_DISPERSION:
+            out.append(f"{c.mlw_preset} {c.mlw_head!r} was trained on PBE without "
+                       "dispersion, and dispersion = \"none\" leaves the crystal without "
+                       "it; d3bj with dispersion_xc = \"pbe\" is the usual choice")
         if c.ase_relax_cell and (c.mlw_preset, c.mlw_head) in NO_STRESS_HEADS:
             out.append(f"{c.mlw_preset} head {c.mlw_head!r} was trained without stress "
                        "labels, and relaxation.relax_cell = true relaxes the cell with "
@@ -276,7 +291,7 @@ class MlipWorkerBackend(EnergyBackend):
         if any(st["type"] == "npt" for st in c.mlw_stages):
             out.append("the npt stages of backend.mlip_worker are not validated against "
                        "the LAMMPS protocol of the article")
-        if c.mlw_dtype == "float32" and c.mlw_preset != "deepmd":
+        if c.mlw_dtype == "float32" and c.mlw_preset not in ("deepmd", "sevennet"):
             out.append("dtype float32: total energies of a few hundred atoms are past "
                        "float32 resolution, and rankings may suffer")
         return out

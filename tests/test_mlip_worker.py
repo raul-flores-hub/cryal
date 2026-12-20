@@ -24,7 +24,8 @@ preset runs on UMA when CRYAL_UMA_PYTHON names an interpreter with fairchem-core
 (and the checkpoint downloaded or downloadable); "mace_polar" runs on MACE-POLAR-1-M
 when CRYAL_MACE_POLAR_PYTHON names an interpreter with mace-torch >= 0.3.16 and
 graph_electrostatics; "deepmd" on a DPA-4 OMol model when CRYAL_DEEPMD_PYTHON and
-CRYAL_DEEPMD_MODEL are set.
+CRYAL_DEEPMD_MODEL are set; "sevennet" on SevenNet-Omni when CRYAL_SEVENNET_PYTHON
+names an interpreter with sevenn and torch-dftd.
 """
 
 import contextlib
@@ -63,6 +64,8 @@ POLAR_PYTHON = os.environ.get("CRYAL_MACE_POLAR_PYTHON", "")
 #: An interpreter with deepmd-kit, and a DeePMD model with a charge/spin embedding.
 DEEPMD_PYTHON = os.environ.get("CRYAL_DEEPMD_PYTHON", "")
 DEEPMD_MODEL = os.path.expanduser(os.environ.get("CRYAL_DEEPMD_MODEL", ""))
+#: An interpreter with sevenn and torch-dftd, for the sevennet preset.
+SEVENNET_PYTHON = os.environ.get("CRYAL_SEVENNET_PYTHON", "")
 
 
 def mlw_config(out, **kw):
@@ -235,6 +238,22 @@ class TestConfig(Case):
         open(path, "w").write(text.replace(model, model + ".missing"))
         with self.assertRaises(FileNotFoundError):
             load_config(path)
+
+    def sevennet(self, body):
+        path = self.toml(body)
+        text = open(path).read().replace('preset = "ase"', 'preset = "sevennet"')
+        open(path, "w").write(text)
+        return path
+
+    def test_sevennet_keywords_d3_on_dispersive_modals_and_pbe_without_d3(self):
+        cfg = load_config(self.sevennet('model = "7net-omni"\nhead = "mpa"\ndispersion = "none"\n'))
+        self.assertTrue(any("without dispersion" in w for w in get_backend(cfg).warnings()))
+        with self.assertRaises(FileNotFoundError):
+            load_config(self.sevennet('model = "omni"\nhead = "mpa"\ndispersion = "none"\n'))
+        for modal in ("omol25_low", "spice"):
+            with self.subTest(modal=modal), self.assertRaisesRegex(ValueError, "twice"):
+                load_config(self.sevennet(f'model = "7net-omni"\nhead = "{modal}"\n'
+                                          'dispersion = "d3bj"\ndispersion_xc = "pbe"\n'))
 
     def test_parallel_and_local_gpus_are_accepted(self):
         cfg = load_config(self.toml('dispersion = "none"\n[parallel]\nenabled = true\n'
@@ -585,6 +604,56 @@ class TestDeepmd(Case):
         _, out = self.run_worker("h", mlw_head="omol")
         self.assertIsNone(out[0][0])
         self.assertIn("single task", out[0][2])
+
+
+@unittest.skipUnless(SEVENNET_PYTHON, "set CRYAL_SEVENNET_PYTHON to an interpreter with "
+                                      "sevenn and torch-dftd")
+class TestSevennet(Case):
+    """The sevennet preset against SevenNetCalculator (+ torch-dftd D3) called directly."""
+
+    def run_worker(self, tag, **kw):
+        a = crystal()
+        a.symbols = ["C", "O", "C", "O"]
+        base = dict(energy_backend="mlip_worker", mlw_python=SEVENNET_PYTHON,
+                    mlw_preset="sevennet", mlw_model="7net-omni", mlw_head="mpa",
+                    mlw_dispersion="d3bj", mlw_dispersion_xc="pbe", mlw_device="cpu",
+                    ase_fmax=100.0, ase_relax_cell=False)
+        base.update(kw)
+        with mock.patch.object(MLW, "PYTHON_FLAGS", ("-I",)):
+            return a, get_backend(Config(**base)).relax_batch(
+                [a, a.copy()], [os.path.join(self.tmp, f"{tag}0"), os.path.join(self.tmp, f"{tag}1")])
+
+    def test_the_worker_gives_sevennets_own_energy_plus_d3(self):
+        import subprocess
+        a, out = self.run_worker("s")
+        relaxed, energy, why = out[0]
+        self.assertIsNone(why)
+        ident = relaxed.info["mlip_identity"]["backend"]
+        self.assertEqual((ident["head"], ident["dispersion"], ident["dtype"]), ("mpa", "d3bj", "model"))
+        self.assertEqual(len(ident["model_sha256"] or ""), 64)
+        direct = subprocess.run(
+            [SEVENNET_PYTHON, "-I", "-W", "ignore", "-c",
+             "import json,sys\nfrom ase import Atoms, units\n"
+             "from ase.calculators.mixing import SumCalculator\n"
+             "from sevenn.calculator import SevenNetCalculator\n"
+             "from torch_dftd.torch_dftd3_calculator import TorchDFTD3Calculator\n"
+             "d=json.loads(sys.argv[1]); a=Atoms(**d)\n"
+             "a.calc=SumCalculator([SevenNetCalculator('7net-omni', device='cpu', modal='mpa'), "
+             "TorchDFTD3Calculator(device='cpu', damping='bj', xc='pbe', cutoff=40.0*units.Bohr)])\n"
+             "print(repr(float(a.get_potential_energy())))",
+             json.dumps({"symbols": a.get_chemical_symbols(), "positions": a.positions.tolist(),
+                         "cell": a.cell.array.tolist(), "pbc": True})],
+            capture_output=True, text=True, timeout=600)
+        self.assertEqual(direct.returncode, 0, direct.stderr[-2000:])
+        self.assertAlmostEqual(energy, float(direct.stdout.strip().splitlines()[-1]), places=4)
+        # Without D3 the energy differs: the dispersion really is added.
+        _, out0 = self.run_worker("n", mlw_dispersion="none", mlw_dispersion_xc="")
+        self.assertGreater(abs(out0[0][1] - energy), 1e-3)
+
+    def test_a_modal_on_a_single_modal_model_is_refused_not_ignored(self):
+        _, out = self.run_worker("h", mlw_model="7net-0")
+        self.assertIsNone(out[0][0])
+        self.assertIn("single modality", out[0][2])
 
 
 class TestRemote(Case):
