@@ -86,7 +86,8 @@ species = ["C", "H"]                  # element order for LAMMPS atom types; mus
 # CrYAL's. The minimization uses [relaxation]. Off by default; docs/MANUAL.md
 # has every key.
 # python        = "~/mace-foundations/bin/python"   # ~ is expanded on each machine
-# preset        = "mace"              # "mace" (a .model file), "uma" (name or checkpoint; head = task)
+# preset        = "mace"              # "mace" (a .model file), "mace_polar" ("polar-1-m"…),
+#                                     # "uma" (name or checkpoint; head = task)
 #                                     # or "ase" (dotted path in kwargs)
 # model         = "/models/mace-mh-1.model"
 # head          = "omol"              # required when the model has several heads

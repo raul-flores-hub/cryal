@@ -37,6 +37,13 @@ Presets:
         The head is checked here against the model's own heads: MACECalculator
         falls back to the last head, with only a logged warning, when the one
         asked for does not exist — a different model, silently.
+  mace_polar
+        MACE-POLAR-1 (mace-torch >= 0.3.16 + graph_electrostatics): model =
+        "polar-1-s" | "polar-1-m" | "polar-1-l" (downloaded to the MACE cache) or
+        a file. Long-range electrostatics with Ewald sums: pbc_handling "pbc" by
+        default for crystals (kwargs.pbc_handling overrides it). Charge 0 and spin
+        multiplicity 1 are set on every structure (kwargs.charge / kwargs.spin),
+        and recorded, rather than left to the package's defaults.
   uma   Meta's UMA (fairchem-core): model = a registered name ("uma-s-1p2p1") or a
         checkpoint file; head = the task ("omc" for molecular crystals), which
         fairchem checks against the model's tasks. fairchem has no default
@@ -75,7 +82,8 @@ import traceback
 PROTOCOL_VERSION = 1
 
 #: The distribution behind each preset, whose version is part of the identity.
-FAMILY_PACKAGE = {"ase": None, "mace": "mace-torch", "uma": "fairchem-core"}
+FAMILY_PACKAGE = {"ase": None, "mace": "mace-torch", "mace_polar": "mace-torch",
+                  "uma": "fairchem-core"}
 OPTIMIZERS = ("FIRE", "BFGS", "LBFGS", "BFGSLineSearch", "GPMin")
 
 
@@ -141,28 +149,49 @@ def build_ase(task):
     return factory(**(kw.get("calculator_kwargs") or {})), task.get("head") or None, {}
 
 
-def build_mace(task):
-    import torch  # noqa: F401  (fails early and clearly if torch is missing)
-    from mace.calculators import MACECalculator
-    model = task["model"]
-    if not os.path.isfile(model):
-        raise FileNotFoundError(f"MACE model file not found: {model}")
-    loaded = torch.load(model, map_location="cpu", weights_only=False)
+def mace_head(path, head):
+    """The head to use, checked against the model's own (MACECalculator is not:
+    it falls back to the last head when the one asked for does not exist)."""
+    import torch
+    loaded = torch.load(path, map_location="cpu", weights_only=False)
     heads = list(getattr(loaded, "heads", None) or ["Default"])
     del loaded
-    head = task.get("head") or None
     if head is None:
         if len(heads) > 1:
             raise ValueError(f"this MACE model has {len(heads)} heads ({', '.join(heads)}); "
                              "name one with head = \"...\"")
-        head = heads[0]
-    elif head not in heads:
+        return heads[0]
+    if head not in heads:
         raise ValueError(f"head {head!r} is not one of this model's heads: "
                          f"{', '.join(heads)}")
+    return head
+
+
+def build_mace(task):
+    from mace.calculators import MACECalculator
+    model = task["model"]
+    if not os.path.isfile(model):
+        raise FileNotFoundError(f"MACE model file not found: {model}")
+    head = mace_head(model, task.get("head") or None)
     kw = dict(task.get("kwargs") or {})
     calc = MACECalculator(model_paths=model, device=task["device"],
                           default_dtype=task["dtype"], head=head, **kw)
     return calc, head, {}
+
+
+def build_mace_polar(task):
+    from mace.calculators import mace_polar
+    from mace.calculators.foundations_models import download_mace_polar_checkpoint
+    path = download_mace_polar_checkpoint(task["model"])
+    head = mace_head(path, task.get("head") or None)
+    kw = dict(task.get("kwargs") or {})
+    pbc = kw.pop("pbc_handling", "pbc")
+    charge, spin = kw.pop("charge", 0), kw.pop("spin", 1)
+    calc = mace_polar(path, device=task["device"], default_dtype=task["dtype"],
+                      pbc_handling=pbc, head=head, **kw)
+    return calc, head, {"checkpoint": path,
+                        "settings": {"pbc_handling": pbc, "charge": charge, "spin": spin},
+                        "atoms_info": {"charge": charge, "spin": spin}}
 
 
 def build_uma(task):
@@ -180,7 +209,8 @@ def build_uma(task):
     return calc, head, {"checkpoint": checkpoint, "settings": settings}
 
 
-PRESETS = {"ase": build_ase, "mace": build_mace, "uma": build_uma}
+PRESETS = {"ase": build_ase, "mace": build_mace, "mace_polar": build_mace_polar,
+           "uma": build_uma}
 
 
 def with_dispersion(calc, task):
@@ -277,9 +307,10 @@ def run_npt(work, st, frames, stage_name):
     dyn.run(int(st["steps"]))
 
 
-def relax_one(atoms, calc, task, frames_path, log_path):
+def relax_one(atoms, calc, task, frames_path, log_path, atoms_info=None):
     import numpy as np
     work = atoms.copy()
+    work.info.update(atoms_info or {})
     work.calc = calc
     mini = task["minimize"]
     frames = Frames(frames_path, (task.get("frames") or {}).get("every", 0))
@@ -342,7 +373,7 @@ def main(argv):
         log_path = os.path.join(here, f"relax_{s['name']}.log")
         try:
             r = relax_one(atoms_from_dict(s["atoms"]), calc, task,
-                          s.get("frames_path"), log_path)
+                          s.get("frames_path"), log_path, resolved.get("atoms_info"))
         except Exception as e:
             r = {"status": "failed", "reason": f"relaxation failed — {type(e).__name__}: {e}"}
         r["name"] = s["name"]

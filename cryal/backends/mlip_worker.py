@@ -83,8 +83,8 @@ PROTOCOL_VERSION = 1
 PYTHON_FLAGS = ("-I",)
 
 #: Presets the worker of this version builds. The design also names
-#: mace_polar, deepmd and sevennet; each arrives with its own validation.
-PRESETS = ("ase", "mace", "uma")
+#: deepmd and sevennet; each arrives with its own validation.
+PRESETS = ("ase", "mace", "mace_polar", "uma")
 DISPERSION = ("none", "d3bj")
 IDENTITY_FILE = "mlip_identity.json"
 _WARNED = set()   # (identity file, label) already warned about package versions
@@ -94,8 +94,19 @@ STRICT = ("preset", "model", "model_sha256", "settings", "calculator", "head",
           "dispersion", "dispersion_xc", "dtype", "family_version")
 
 #: (preset, head) pairs whose training labels already include dispersion:
-#: adding D3 to them counts it twice.
-DISPERSION_INCLUDED = {("uma", "omc"), ("uma", "omol")}
+#: adding D3 to them counts it twice. A preset alone covers all its heads.
+DISPERSION_INCLUDED = {("uma", "omc"), ("uma", "omol"), "mace_polar"}
+
+#: Registered names a preset resolves itself (anything else must be a file).
+POLAR_NAMES = ("polar-1-s", "polar-1-m", "polar-1-l")
+
+
+def is_named(preset: str, model: str) -> bool:
+    if preset == "uma":
+        return os.sep not in model and not model.endswith(".pt")
+    if preset == "mace_polar":
+        return model in POLAR_NAMES
+    return False
 
 #: (preset, head) pairs trained without stress labels: relaxing a cell with
 #: them uses a stress the model never learned.
@@ -196,23 +207,24 @@ class MlipWorkerBackend(EnergyBackend):
             if not c.mlw_model:
                 raise ValueError(f"backend.mlip_worker.model: required for preset "
                                  f"\"{c.mlw_preset}\" — the weights file"
-                                 + (" or a registered name such as \"uma-s-1p2p1\""
-                                    if c.mlw_preset == "uma" else ""))
-            # UMA also takes a registered name, resolved (and downloaded) by
-            # fairchem in the worker; anything that looks like a path must exist.
-            named = c.mlw_preset == "uma" and os.sep not in c.mlw_model \
-                and not c.mlw_model.endswith(".pt")
-            if not named and not os.path.isfile(model_path(c)):
+                                 + {"uma": " or a registered name such as \"uma-s-1p2p1\"",
+                                    "mace_polar": " or \"polar-1-s\", \"polar-1-m\", "
+                                                  "\"polar-1-l\""}.get(c.mlw_preset, ""))
+            # UMA and MACE-POLAR also take a registered name, resolved (and
+            # downloaded) in the worker; anything else must be a file.
+            if not is_named(c.mlw_preset, c.mlw_model) and not os.path.isfile(model_path(c)):
                 raise FileNotFoundError(f"backend.mlip_worker.model not found: "
                                         f"{model_path(c)}")
         if c.mlw_preset == "uma" and not c.mlw_head:
             raise ValueError("backend.mlip_worker.head: required for UMA, with no default "
                              "— its task: \"omc\" for organic molecular crystals (each "
                              "task has its own zero of energy)")
-        if c.mlw_dispersion == "d3bj" and (c.mlw_preset, c.mlw_head) in DISPERSION_INCLUDED:
-            raise ValueError(f"backend.mlip_worker.dispersion: {c.mlw_preset} task "
-                             f"{c.mlw_head!r} was trained on data that include dispersion; "
-                             "d3bj would count it twice — use \"none\"")
+        if c.mlw_dispersion == "d3bj" and ((c.mlw_preset, c.mlw_head) in DISPERSION_INCLUDED
+                                           or c.mlw_preset in DISPERSION_INCLUDED):
+            what = (f"{c.mlw_preset} task {c.mlw_head!r}" if c.mlw_head else c.mlw_preset)
+            raise ValueError(f"backend.mlip_worker.dispersion: {what} was trained on data "
+                             "that include dispersion; d3bj would count it twice — use "
+                             "\"none\"")
         if c.mlw_dispersion not in DISPERSION:
             raise ValueError("backend.mlip_worker.dispersion: required, with no default — "
                              "\"none\" if the model's training data already include "

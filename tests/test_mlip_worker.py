@@ -21,7 +21,9 @@ PYTHONPATH; the tests drop -I and point PYTHONPATH at the repository so that
 `tests.stub_calculator` imports. The "mace" preset's head check runs on a real
 MACE-OFF model when ~/.cache/mace/MACE-OFF23_small.model exists; the "uma"
 preset runs on UMA when CRYAL_UMA_PYTHON names an interpreter with fairchem-core
-(and the checkpoint downloaded or downloadable).
+(and the checkpoint downloaded or downloadable); "mace_polar" runs on MACE-POLAR-1-M
+when CRYAL_MACE_POLAR_PYTHON names an interpreter with mace-torch >= 0.3.16 and
+graph_electrostatics.
 """
 
 import contextlib
@@ -55,6 +57,8 @@ VOLUME_STUB = {"calculator": "tests.stub_calculator.VolumeStub",
 MACE_SMALL = os.path.expanduser("~/.cache/mace/MACE-OFF23_small.model")
 #: An interpreter with fairchem-core and access to facebook/UMA, for the uma tests.
 UMA_PYTHON = os.environ.get("CRYAL_UMA_PYTHON", "")
+#: An interpreter with mace-torch >= 0.3.16 and graph_electrostatics, for MACE-POLAR-1.
+POLAR_PYTHON = os.environ.get("CRYAL_MACE_POLAR_PYTHON", "")
 
 
 def mlw_config(out, **kw):
@@ -200,6 +204,21 @@ class TestConfig(Case):
         cfg = load_config(self.uma('model = "uma-s-1p2p1"\nhead = "omol"\n'
                                    'dispersion = "none"\n'))
         self.assertTrue(any("stress" in w for w in get_backend(cfg).warnings()))
+
+    def polar(self, body):
+        path = self.toml(body)
+        text = open(path).read().replace('preset = "ase"', 'preset = "mace_polar"')
+        open(path, "w").write(text)
+        return path
+
+    def test_mace_polar_takes_its_registered_names_and_refuses_d3(self):
+        cfg = load_config(self.polar('model = "polar-1-m"\ndispersion = "none"\n'))
+        self.assertEqual(cfg.mlw_model, "polar-1-m")
+        with self.assertRaises(FileNotFoundError):
+            load_config(self.polar('model = "polar-2-m"\ndispersion = "none"\n'))
+        with self.assertRaisesRegex(ValueError, "twice"):
+            load_config(self.polar('model = "polar-1-m"\ndispersion = "d3bj"\n'
+                                   'dispersion_xc = "pbe"\n'))
 
     def test_parallel_and_local_gpus_are_accepted(self):
         cfg = load_config(self.toml('dispersion = "none"\n[parallel]\nenabled = true\n'
@@ -463,6 +482,48 @@ class TestUma(Case):
             capture_output=True, text=True, timeout=600)
         self.assertEqual(direct.returncode, 0, direct.stderr[-2000:])
         self.assertAlmostEqual(energy, float(direct.stdout.strip().splitlines()[-1]), places=8)
+
+
+@unittest.skipUnless(POLAR_PYTHON, "set CRYAL_MACE_POLAR_PYTHON to an interpreter with "
+                                   "mace-torch >= 0.3.16 and graph_electrostatics")
+class TestMacePolar(Case):
+    """The mace_polar preset against mace_polar() called directly, same environment."""
+
+    def test_the_worker_gives_mace_polars_own_energy_with_ewald_and_neutral_charge(self):
+        import subprocess
+        a = crystal()
+        a.symbols = ["C", "O", "C", "O"]
+        cfg = Config(energy_backend="mlip_worker", mlw_python=POLAR_PYTHON,
+                     mlw_preset="mace_polar", mlw_model="polar-1-m", mlw_dispersion="none",
+                     mlw_device="cpu", ase_fmax=100.0, ase_relax_cell=False)
+        with mock.patch.object(MLW, "PYTHON_FLAGS", ("-I",)):
+            out = get_backend(cfg).relax_batch([a, a.copy()], [os.path.join(self.tmp, "s0"),
+                                                               os.path.join(self.tmp, "s1")])
+        relaxed, energy, why = out[0]
+        self.assertIsNone(why)
+        ident = relaxed.info["mlip_identity"]["backend"]
+        self.assertEqual(ident["settings"], {"pbc_handling": "pbc", "charge": 0, "spin": 1})
+        self.assertEqual(len(ident["model_sha256"] or ""), 64)
+        direct = subprocess.run(
+            [POLAR_PYTHON, "-I", "-W", "ignore", "-c",
+             "import json,sys\nfrom ase import Atoms\n"
+             "from mace.calculators import mace_polar\n"
+             "d=json.loads(sys.argv[1]); a=Atoms(**d); a.info.update(charge=0, spin=1)\n"
+             "a.calc=mace_polar('polar-1-m', device='cpu', default_dtype='float64', "
+             "pbc_handling='pbc')\nprint(repr(a.get_potential_energy()))",
+             json.dumps({"symbols": a.get_chemical_symbols(), "positions": a.positions.tolist(),
+                         "cell": a.cell.array.tolist(), "pbc": True})],
+            capture_output=True, text=True, timeout=600)
+        self.assertEqual(direct.returncode, 0, direct.stderr[-2000:])
+        self.assertAlmostEqual(energy, float(direct.stdout.strip().splitlines()[-1]), places=8)
+        # The spin given in kwargs reaches the structures (the package's own
+        # default, 1, would hide a worker that never set it).
+        cfg.mlw_kwargs = {"spin": 3}
+        with mock.patch.object(MLW, "PYTHON_FLAGS", ("-I",)):
+            r3 = get_backend(cfg).relax_batch([a, a.copy()], [os.path.join(self.tmp, "t0"),
+                                                              os.path.join(self.tmp, "t1")])
+        self.assertEqual(r3[0][0].info["mlip_identity"]["backend"]["settings"]["spin"], 3)
+        self.assertGreater(abs(r3[0][1] - energy), 1e-6)
 
 
 class TestRemote(Case):

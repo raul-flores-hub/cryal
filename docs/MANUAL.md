@@ -556,10 +556,19 @@ imports nothing from CrYAL; a **preset** builds the ASE calculator of one family
 |---|---|
 | `"ase"` | any ASE calculator installed in that environment: `kwargs = { calculator = "package.module.Name", calculator_kwargs = { ... } }` |
 | `"mace"` | a MACE `.model` file: MACE-OFF, MACE-OMol, MACE-MH-1, a fine-tuned model. A multi-head model needs `head`; the worker checks it against the model's own heads, because `MACECalculator` silently uses the last head when the one asked for does not exist |
+| `"mace_polar"` | MACE-POLAR-1, MACE with long-range electrostatics: `model` is `"polar-1-s"`, `"polar-1-m"` or `"polar-1-l"` (downloaded to the MACE cache on first use) or a file. Electrostatics by Ewald sums, `pbc_handling = "pbc"` by default (`kwargs = { pbc_handling = "..." }` chooses another); charge 0 and spin multiplicity 1 are set on every structure (`kwargs` `charge`, `spin`) and recorded. Trained on OMol25 (ωB97M-V, dispersion included): `dispersion = "none"`, `"d3bj"` is refused |
 | `"uma"` | Meta's UMA (`fairchem-core`): `model` is a registered name (`"uma-s-1p2p1"`) or a checkpoint file; `head` is the task, **required**: `"omc"` for organic molecular crystals (it was trained with dispersion, PBE+D3: `dispersion = "none"`, and `"d3bj"` is refused); `"omol"` was trained without stress labels, and relaxing the cell with it is warned about. fairchem has no default inference mode: `dtype = "float64"` selects `"single_point_fp64"`, `"float32"` `"single_point"`; `kwargs = { inference_settings = "..." }` chooses another. The identity hashes the checkpoint a name resolves to |
 
-`mace_polar`, `deepmd` and `sevennet` come next, each with its own check
-against the calculator called directly.
+`deepmd` and `sevennet` come next, each with its own check against the
+calculator called directly.
+
+MACE-POLAR-1's environment, as checked: `python3.12 -m venv ~/mace-foundations
+&& ~/mace-foundations/bin/pip install mace-torch==0.3.17 "torch<2.16"
+git+https://github.com/WillBaldwin0/graph_electrostatics.git@v0.4.4`. **torch
+2.16 no longer has `torch.jit.script`, which e3nn 0.4.4 (pinned by mace-torch)
+uses on import**: pip installs 2.16 unless told otherwise. Through the worker,
+polar-1-m gives exactly the energy of `mace_polar()` called directly on
+336-atom TMPA-An cells.
 
 UMA's environment, as on the machine it was checked on (fairchem-core 2.27.0,
 torch 2.13, RTX 5070): `python3.12 -m venv ~/fairchem && ~/fairchem/bin/pip
@@ -617,8 +626,8 @@ Hugging Face). CrYAL ships no weights.
 | key | type | default | meaning |
 |---|---|---|---|
 | `python` | string | `""` | **required**: the interpreter of the potential's environment, e.g. `"~/mace-foundations/bin/python"` |
-| `preset` | string | `""` | **required**: `"ase"`, `"mace"` or `"uma"` (above) |
-| `model` | string | `""` | the weights file (for `"uma"`, also a registered name); required by every preset but `"ase"` |
+| `preset` | string | `""` | **required**: `"ase"`, `"mace"`, `"mace_polar"` or `"uma"` (above) |
+| `model` | string | `""` | the weights file (for `"uma"` and `"mace_polar"`, also a registered name); required by every preset but `"ase"` |
 | `head` | string | `""` | the head of a multi-head model, required when the model has more than one; for `"uma"` the task, always required |
 | `dispersion` | `"none"` or `"d3bj"` | — | **required, no default**: `"none"` when the training data already include dispersion (MACE-OFF, MACE-OMol, UMA `omc`) or none is wanted; `"d3bj"` adds D3(BJ) with torch-dftd, as `mace_mp` does |
 | `dispersion_xc` | string | `""` | with `"d3bj"`, required: the functional the model was trained on (`"pbe"` for PBE-trained heads) |
