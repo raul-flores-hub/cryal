@@ -691,7 +691,7 @@ Flores, R.; Campos Almazán, M. I.; Sánchez-Bojorge, N. A.; Landeros Martínez,
 Palomares Báez, J. P.; Rodríguez Valdez, L. M. Bayesian Active Crystal Hopping:
 Machine-Learned Potentials and Surrogate-Guided Sampling for Crystal Structure
 Prediction of π-Extended Organic Molecules. *J. Chem. Theory Comput.* **2026**,
-DOI: [10.1021/acs.jctc.6c01715](https://doi.org/10.1021/acs.jctc.6c01715).
+*22* (24), 13768–13785. DOI: [10.1021/acs.jctc.6c01715](https://doi.org/10.1021/acs.jctc.6c01715).
 
 **Software**
 
@@ -716,6 +716,9 @@ resolves to the latest release.
              of $\pi$-Extended Organic Molecules},
   journal = {Journal of Chemical Theory and Computation},
   year    = {2026},
+  volume  = {22},
+  number  = {24},
+  pages   = {13768--13785},
   doi     = {10.1021/acs.jctc.6c01715}
 }
 
