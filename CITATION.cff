@@ -62,5 +62,8 @@ preferred-citation:
       given-names: "Luz María"
   journal: "Journal of Chemical Theory and Computation"
   doi: "10.1021/acs.jctc.6c01715"
-  status: advance-online
   year: 2026
+  volume: "22"
+  issue: "24"
+  start: "13768"
+  end: "13785"
