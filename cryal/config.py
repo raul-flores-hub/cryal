@@ -75,9 +75,15 @@ class Config:
     # ase_calculator_kwargs and reused for the whole run.
     ase_calculator:      str   = ""
     ase_calculator_kwargs: Dict[str, Any] = field(default_factory=dict)
-    ase_optimizer:       str   = "FIRE"
+    ase_optimizer:       str   = "LBFGS"
     ase_fmax:            float = 0.05     # eV/Å
-    ase_max_steps:       int   = 500
+    # The cell has a criterion of its own, in GPa (0: none): fmax alone accepts
+    # cells far from relaxed. The factor divides the force ASE's cell filter
+    # makes of the stress: smaller moves the cell more; 0 is ASE's default, the
+    # number of atoms. See backends/_mlip_worker.minimize.
+    ase_max_stress:      float = 0.05
+    ase_cell_factor:     float = 30.0
+    ase_max_steps:       int   = 1000
     ase_relax_cell:      bool  = True
 
     # --- BACKEND: uma ---
@@ -720,6 +726,8 @@ _SCHEMA = {
     "relaxation": {
         "optimizer":            ("ase_optimizer", _str),
         "fmax":                 ("ase_fmax", _float),
+        "max_stress":           ("ase_max_stress", _nonneg),
+        "cell_factor":          ("ase_cell_factor", _nonneg),
         "max_steps":            ("ase_max_steps", _int),
         "relax_cell":           ("ase_relax_cell", _bool),
     },

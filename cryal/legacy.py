@@ -280,6 +280,16 @@ def legacy_to_tables(raw: dict) -> Tuple[Dict[str, Dict[str, object]], List[str]
     # now compares whole bond graphs unless told otherwise.
     put("integrity", "bonds", "stretch")
 
+    # The old loader's in-process relaxation: FIRE to fmax alone, with ASE's own
+    # weight for the cell. cryal.toml's defaults have changed since.
+    if tables.get("backend", {}).get("engine") in ("ase", "ase_calculator", "uma", "fairchem"):
+        old = {"optimizer": "FIRE", "fmax": 0.05, "max_steps": 500}
+        for key, value in old.items():
+            if key not in tables.get("relaxation", {}):
+                put("relaxation", key, value)
+        put("relaxation", "max_stress", 0.0)
+        put("relaxation", "cell_factor", 0.0)
+
     unread = sorted(k for k in raw if k not in _KEYS and k not in _COMBINED)
     return tables, unread, notes
 

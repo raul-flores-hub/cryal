@@ -73,11 +73,12 @@ import os
 import subprocess
 
 from . import register
-from .ase_calculator import RelaxationBudget, _OPTIMIZERS
+from .ase_calculator import (RelaxationBudget, _OPTIMIZERS, describe_relaxation,
+                             relaxation_settings)
 from .base import EnergyBackend, gpu_env, split_level_dir
 
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_mlip_worker.py")
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 #: -I: the worker sees only its own environment (no PYTHONPATH, no user site,
 #: not its own directory), so nothing of CrYAL's leaks into it.
 PYTHON_FLAGS = ("-I",)
@@ -119,7 +120,11 @@ def is_named(preset: str, model: str) -> bool:
 
 #: (preset, head) pairs trained without stress labels: relaxing a cell with
 #: them uses a stress the model never learned.
-NO_STRESS_HEADS = {("uma", "omol"), ("uma", "odac"), ("uma", "oc20"), ("uma", "oc25")}
+NO_STRESS_HEADS = {("uma", "omol"), ("uma", "odac"), ("uma", "oc20"), ("uma", "oc25"),
+                   ("mace", "omol")}
+
+#: Presets whose models compute in a precision of their own: dtype does not apply.
+OWN_PRECISION = ("deepmd", "sevennet")
 
 
 def _atoms_to_dict(a):
@@ -269,7 +274,10 @@ class MlipWorkerBackend(EnergyBackend):
         """What is legal but worth a line in the log."""
         out = []
         c = self.cfg
-        omol = c.mlw_preset == "deepmd" and "omol" in os.path.basename(c.mlw_model).lower()
+        # By name, as the file does not say. A MACE model with several heads
+        # (MACE-MH-1) is judged by the head asked for, below.
+        omol = (c.mlw_preset == "deepmd" or (c.mlw_preset == "mace" and not c.mlw_head)) \
+            and "omol" in os.path.basename(c.mlw_model).lower()
         if omol and c.ase_relax_cell:
             out.append(f"{os.path.basename(c.mlw_model)} looks trained on OMol25 (isolated "
                        "molecules, no stress labels), and relaxation.relax_cell = true "
@@ -277,7 +285,7 @@ class MlipWorkerBackend(EnergyBackend):
         if omol and c.mlw_dispersion == "d3bj":
             out.append(f"{os.path.basename(c.mlw_model)} looks trained on OMol25, whose "
                        "ωB97M-V labels already include dispersion: d3bj may count it twice")
-        if c.mlw_preset in ("deepmd", "sevennet") and c.mlw_dtype == "float32":
+        if c.mlw_preset in OWN_PRECISION and c.mlw_dtype == "float32":
             out.append(f"dtype does not apply to {c.mlw_preset}: the model computes in "
                        "its own precision")
         if c.mlw_dispersion == "none" and (c.mlw_preset, c.mlw_head) in PBE_NO_DISPERSION:
@@ -291,7 +299,7 @@ class MlipWorkerBackend(EnergyBackend):
         if any(st["type"] == "npt" for st in c.mlw_stages):
             out.append("the npt stages of backend.mlip_worker are not validated against "
                        "the LAMMPS protocol of the article")
-        if c.mlw_dtype == "float32" and c.mlw_preset not in ("deepmd", "sevennet"):
+        if c.mlw_dtype == "float32" and c.mlw_preset not in OWN_PRECISION:
             out.append("dtype float32: total energies of a few hundred atoms are past "
                        "float32 resolution, and rankings may suffer")
         return out
@@ -303,10 +311,11 @@ class MlipWorkerBackend(EnergyBackend):
         head = f", head {c.mlw_head}" if c.mlw_head else ""
         disp = c.mlw_dispersion + (f" ({c.mlw_dispersion_xc})" if c.mlw_dispersion_xc else "")
         stages = " → ".join(st["type"] for st in c.mlw_stages)
+        dtype = "the model's own precision" if c.mlw_preset in OWN_PRECISION else c.mlw_dtype
         how = (f"batches of {c.mlw_batch_size}" if self.batched
                else "one candidate per process")
         return (f"{self.name} — preset {c.mlw_preset}, {model}{head}, dispersion {disp}, "
-                f"{c.mlw_dtype}; {stages} ({c.ase_optimizer} to fmax {c.ase_fmax:g}); {how}")
+                f"{dtype}; {stages}, {describe_relaxation(c)}; {how}")
 
     def relaxation_budget(self):
         return self._budget
@@ -323,8 +332,7 @@ class MlipWorkerBackend(EnergyBackend):
                 "dispersion": c.mlw_dispersion, "dispersion_xc": c.mlw_dispersion_xc or None,
                 "device": c.mlw_device, "dtype": c.mlw_dtype, "kwargs": c.mlw_kwargs or {},
                 "stages": c.mlw_stages,
-                "minimize": {"optimizer": c.ase_optimizer, "fmax": c.ase_fmax,
-                             "max_steps": c.ase_max_steps, "relax_cell": c.ase_relax_cell},
+                "minimize": relaxation_settings(c),
                 "frames": {"every": c.mlw_frames_every},
                 "structures": [{"name": n, "atoms": _atoms_to_dict(a), "frames_path": fp}
                                for n, a, fp in zip(names, atoms_list, frames_paths)]}

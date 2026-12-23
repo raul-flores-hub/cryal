@@ -53,7 +53,7 @@ Configuration (cryal.toml):
 import os
 
 from . import register
-from .ase_calculator import AseCalculatorBackend
+from .ase_calculator import AseCalculatorBackend, describe_relaxation
 
 #: Fallback when fairchem is not importable and we still want a useful message.
 _KNOWN_TASKS = ("omc", "omat", "omol", "oc20", "odac", "oc25")
@@ -151,10 +151,8 @@ class UmaBackend(AseCalculatorBackend):
     # -- description -------------------------------------------------------
 
     def describe(self) -> str:
-        cell = "cell+positions" if self.cfg.ase_relax_cell else "positions only"
         return (f"{self.name} — {self.cfg.uma_model} task={self.cfg.uma_task} "
-                f"on {self.cfg.uma_device}, {self.cfg.ase_optimizer} to "
-                f"fmax={self.cfg.ase_fmax} eV/Å ({cell})")
+                f"on {self.cfg.uma_device}, {describe_relaxation(self.cfg)}")
 
     # -- calculator --------------------------------------------------------
 

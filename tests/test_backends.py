@@ -448,6 +448,9 @@ class TestStepBudget(unittest.TestCase):
         self.cfg.ase_calculator = "tests.stub_calculator.StubCalculator"
         self.cfg.ase_calculator_kwargs = {"energy": -2500.0, "force": 1.0}
         self.cfg.ase_max_steps = 5
+        # The stub's force never changes, whatever moves: LBFGS, the default,
+        # learns from that change and would divide by zero. FIRE just walks.
+        self.cfg.ase_optimizer = "FIRE"
         self.cfg.check_molecular_integrity = False
 
     def tearDown(self):

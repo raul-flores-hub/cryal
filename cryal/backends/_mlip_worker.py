@@ -73,12 +73,13 @@ trained on (dispersion_xc), added with torch-dftd as mace_mp does.
 The relaxation is a list of stages, run in order, each from where the previous
 one ended:
   {"type": "minimize"}  optimizer + FrechetCellFilter (or positions only) to fmax
+                        and, when the cell relaxes, to max_stress
   {"type": "npt", "temperature": K, "pressure": bar, "steps": n, "timestep": fs,
    "taut": fs, "taup": fs, "compressibility": 1/bar}
                         Berendsen NPT with an anisotropic cell (ASE); not validated
                         against the LAMMPS protocol of the article.
 The last stage is a minimization (checked by CrYAL), so the energy is that of a
-minimum, and a structure that does not reach fmax in max_steps is reported as not
+minimum, and a structure that does not get there in max_steps is reported as not
 converged rather than kept.
 
 Frames (training data for fine-tuning): with frames.every = n > 0, every n-th
@@ -95,7 +96,7 @@ import sys
 import time
 import traceback
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 
 #: The distribution behind each preset, whose version is part of the identity.
 FAMILY_PACKAGE = {"ase": None, "mace": "mace-torch", "mace_polar": "mace-torch",
@@ -335,16 +336,57 @@ def max_force(target):
     return float(np.sqrt((f ** 2).sum(axis=1).max()))
 
 
-def run_minimize(work, mini, frames, stage_name, log_path):
+def residual_stress(atoms):
+    """The largest component of the stress left on the cell, in GPa."""
+    import numpy as np
+    from ase import units
+    return float(np.abs(atoms.get_stress()).max() / units.GPa)
+
+
+def minimize(work, mini, log_path, on_step=None):
+    """Relax `work` in place; (converged, steps, fmax, residual stress in GPa).
+
+    Shared by this worker and by CrYAL's in-process `ase` and `uma` engines.
+
+    fmax alone does not say that a cell is relaxed. FrechetCellFilter turns the
+    stress into a force, stress * volume / cell_factor, and ASE's default factor
+    is the number of atoms: a molecular crystal has about 10 Å³ per atom, so
+    fmax = 0.05 eV/Å accepts up to ~0.8 GPa, whatever the size of the cell. So
+    max_stress is a condition of its own, and cell_factor a constant that gives
+    the cell enough weight for the optimizer to move it.
+    """
     from ase import optimize
     from ase.filters import FrechetCellFilter
-    target = FrechetCellFilter(work) if mini.get("relax_cell", True) else work
-    opt = getattr(optimize, mini.get("optimizer", "FIRE"))(target, logfile=log_path,
-                                                          trajectory=None)
-    if frames.on:
-        opt.attach(lambda: frames.write(work, stage_name), interval=frames.every)
+    relax_cell = bool(mini.get("relax_cell", True))
+    factor = float(mini.get("cell_factor") or 0) or None    # None: the number of atoms
+    limit = float(mini.get("max_stress") or 0) if relax_cell else 0.0
+    target = FrechetCellFilter(work, exp_cell_factor=factor) if relax_cell else work
+    opt = getattr(optimize, mini["optimizer"])(target, logfile=log_path, trajectory=None)
+    if limit > 0:
+        # The optimizer's own test, by the name each ASE version calls.
+        def also_the_stress(own):
+            return lambda *a, **k: bool(own(*a, **k)) and residual_stress(work) <= limit
+        for name in ("converged", "gradient_converged"):
+            if hasattr(opt, name):
+                setattr(opt, name, also_the_stress(getattr(opt, name)))
+    if on_step is not None:
+        opt.attach(on_step[0], interval=on_step[1])
     converged = bool(opt.run(fmax=float(mini["fmax"]), steps=int(mini["max_steps"])))
-    return converged, opt.get_number_of_steps(), max_force(target)
+    return (converged, opt.get_number_of_steps(), max_force(target),
+            residual_stress(work) if relax_cell else None)
+
+
+def not_converged(mini, fmax, stress):
+    """Why a relaxation that ran out of steps was not kept, with what was left."""
+    left = []
+    if fmax is None or not fmax <= float(mini["fmax"]):
+        left.append(f"fmax {f'{fmax:.3f}' if fmax is not None else 'unknown'} eV/Å still "
+                    f"above the {mini['fmax']} target")
+    limit = float(mini.get("max_stress") or 0)
+    if limit > 0 and stress is not None and not stress <= limit:
+        left.append(f"a residual stress of {stress:.3f} GPa still above the {limit:g} target")
+    return (f"not converged: spent the relaxation.max_steps budget of {mini['max_steps']} "
+            f"with {' and '.join(left) or 'the optimizer still moving'}")
 
 
 def run_npt(work, st, frames, stage_name):
@@ -371,11 +413,12 @@ def relax_one(atoms, calc, task, frames_path, log_path, atoms_info=None):
     work.calc = calc
     mini = task["minimize"]
     frames = Frames(frames_path, (task.get("frames") or {}).get("every", 0))
-    converged, steps, fmax = False, 0, None
+    converged, steps, fmax, stress = False, 0, None, None
     for k, st in enumerate(task["stages"], 1):
         name = f"{k}:{st['type']}"
         if st["type"] == "minimize":
-            converged, n, fmax = run_minimize(work, mini, frames, name, log_path)
+            write = (lambda: frames.write(work, name), frames.every) if frames.on else None
+            converged, n, fmax, stress = minimize(work, mini, log_path, write)
             steps += n
         elif st["type"] == "npt":
             run_npt(work, st, frames, name)
@@ -387,15 +430,11 @@ def relax_one(atoms, calc, task, frames_path, log_path, atoms_info=None):
     energy = float(work.get_potential_energy())
     if frames.on:
         frames.write(work, "final")
-    out = {"steps": steps, "fmax": fmax, "frames": frames.count, "converged": converged}
+    out = {"steps": steps, "fmax": fmax, "stress_GPa": stress, "frames": frames.count, "converged": converged}
     if not np.isfinite(energy):
         return dict(out, status="failed", reason="non-finite energy")
     if not converged:
-        left = f"{fmax:.3f}" if fmax is not None else "unknown"
-        return dict(out, status="failed",
-                    reason=(f"not converged: spent the relaxation.max_steps budget of "
-                            f"{mini['max_steps']} with fmax {left} eV/Å still above the "
-                            f"{mini['fmax']} target"))
+        return dict(out, status="failed", reason=not_converged(mini, fmax, stress))
     return dict(out, status="ok", energy=energy, atoms=atoms_to_dict(work))
 
 

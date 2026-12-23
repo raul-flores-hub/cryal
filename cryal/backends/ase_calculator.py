@@ -53,10 +53,10 @@ import logging
 import os
 import threading
 
-import numpy as np
 from ase.io import write
 
 from . import register
+from ._mlip_worker import minimize, not_converged
 from .base import EnergyBackend
 
 
@@ -171,20 +171,20 @@ class RelaxationBudget:
         return None
 
 
-def _reached_fmax(target):
-    """The largest force left on the optimizer's degrees of freedom, or None.
+def relaxation_settings(cfg) -> dict:
+    """[relaxation] as _mlip_worker.minimize takes it."""
+    return {"optimizer": cfg.ase_optimizer, "fmax": cfg.ase_fmax,
+            "max_stress": cfg.ase_max_stress, "cell_factor": cfg.ase_cell_factor,
+            "max_steps": cfg.ase_max_steps, "relax_cell": cfg.ase_relax_cell}
 
-    Read once the optimizer has stopped. ASE checks convergence right after
-    the last step's force evaluation, so nothing has moved since and the
-    calculator answers from its cache; this costs no extra work. Guarded all
-    the same, because a number for the log must never turn a clean rejection
-    into an exception.
-    """
-    try:
-        forces = target.get_forces()
-        return float(np.sqrt((forces ** 2).sum(axis=1).max()))
-    except Exception:
-        return None
+
+def describe_relaxation(cfg) -> str:
+    """The optimizer and what it converges to, for the log."""
+    if not cfg.ase_relax_cell:
+        return f"{cfg.ase_optimizer} to fmax={cfg.ase_fmax:g} eV/Å (positions only)"
+    stress = (f" and stress={cfg.ase_max_stress:g} GPa" if cfg.ase_max_stress
+              else ", stress not checked")
+    return f"{cfg.ase_optimizer} to fmax={cfg.ase_fmax:g} eV/Å{stress} (cell+positions)"
 
 
 @register
@@ -221,9 +221,7 @@ class AseCalculatorBackend(EnergyBackend):
                 f"choose one of: {', '.join(_OPTIMIZERS)}")
 
     def describe(self) -> str:
-        cell = "cell+positions" if self.cfg.ase_relax_cell else "positions only"
-        return (f"{self.name} — {self.cfg.ase_calculator}, "
-                f"{self.cfg.ase_optimizer} to fmax={self.cfg.ase_fmax} eV/Å ({cell})")
+        return f"{self.name} — {self.cfg.ase_calculator}, {describe_relaxation(self.cfg)}"
 
     # -- calculator --------------------------------------------------------
 
@@ -241,43 +239,28 @@ class AseCalculatorBackend(EnergyBackend):
 
     def relax(self, atoms, step_dir: str, logger=None):
         logger = logger or self.logger
-        cfg = self.cfg
-
-        from ase import optimize as ase_optimize
-        from ase.filters import FrechetCellFilter
-
+        mini = relaxation_settings(self.cfg)
         work = atoms.copy()
         # Deliberately outside the try below: a calculator that cannot be built
         # is not a per-structure failure, and should stop the run instead of
         # being swallowed once per candidate.
         work.calc = self.calculator
 
-        target = FrechetCellFilter(work) if cfg.ase_relax_cell else work
-        optimizer = getattr(ase_optimize, cfg.ase_optimizer)
-
         try:
-            opt = optimizer(target, logfile=os.path.join(step_dir, "relax.log"),
-                            trajectory=None)
-            converged = opt.run(fmax=cfg.ase_fmax, steps=cfg.ase_max_steps)
+            converged, steps, fmax, stress = minimize(
+                work, mini, os.path.join(step_dir, "relax.log"))
             energy = float(work.get_potential_energy())
         except Exception as e:
             return self._reject(logger, f"relaxation failed — {e}")
 
-        steps = opt.get_number_of_steps()
         self._budget.record(steps, converged)
 
         if not converged:
-            # The fmax it reached is the number worth carrying: close to the
+            # What it had left is the number worth carrying: close to the
             # target means the budget was short, far from it means the
             # candidate was hopeless, and the run log cannot tell them apart
             # from the step count alone.
-            reached = _reached_fmax(target)
-            left = f"{reached:.3f}" if reached is not None else "unknown"
-            return self._reject(
-                logger,
-                f"not converged: spent the relaxation.max_steps budget of "
-                f"{cfg.ase_max_steps} with fmax {left} eV/Å still above the "
-                f"{cfg.ase_fmax} target")
+            return self._reject(logger, not_converged(mini, fmax, stress))
 
         relaxed = work.copy()   # copy() drops the calculator
         try:

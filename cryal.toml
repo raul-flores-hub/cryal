@@ -98,14 +98,16 @@ species = ["C", "H"]                  # element order for LAMMPS atom types; mus
 # frames_every  = 0                   # > 0 saves labelled frames for `cryal export-training`
 
 # [relaxation]
-# The in-process relaxation, shared by the "ase" and "uma" engines; the
+# The ASE relaxation of the "ase", "uma" and "mlip_worker" engines; the
 # "lammps_mace" engine relaxes with its LAMMPS script instead. max_steps does
 # not carry between calculators: the end of each cycle reports how much of
 # that budget the relaxations actually needed.
-# optimizer  = "FIRE"                 # FIRE, BFGS, LBFGS, BFGSLineSearch, GPMin
-# fmax       = 0.05                   # eV/A
-# max_steps  = 500                    # not converged by here = discarded, and reported
-# relax_cell = true                   # relax cell and positions (FrechetCellFilter)
+# optimizer   = "LBFGS"               # LBFGS, FIRE, BFGS, BFGSLineSearch, GPMin
+# fmax        = 0.05                  # eV/A
+# max_stress  = 0.05                  # GPa left on the cell; 0 = not checked (docs/MANUAL.md)
+# cell_factor = 30.0                  # smaller moves the cell more; 0 = number of atoms (ASE)
+# max_steps   = 1000                  # not converged by here = discarded, and reported
+# relax_cell  = true                  # relax cell and positions (FrechetCellFilter)
 
 [active_learning]
 cycles                = 20            # number of AL cycles after initialization (20 in the article's search)

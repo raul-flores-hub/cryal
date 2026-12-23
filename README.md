@@ -486,8 +486,9 @@ calculator        = "mace.calculators.mace_off"
 calculator_kwargs = { model = "medium", device = "cuda" }
 
 [relaxation]
-optimizer  = "FIRE"
+optimizer  = "LBFGS"
 fmax       = 0.05
+max_stress = 0.05
 relax_cell = true
 ```
 

@@ -605,11 +605,19 @@ saw), and a remote worker runs the potential from its own environment
 copied to the workers like a LAMMPS input). The model is then loaded once per
 candidate; MACE-OFF23 small loads in about 2 s.
 
+**GPU memory**, as measured for one 336-atom cell (TMPA-An) on a 12 GB RTX 5070,
+desktop included: DPA4-Neo 3.9 GB, MACE-OFF24 medium 5.9, UMA-S `omc` 6.8,
+MACE-MH-1 7.9, MACE-POLAR-1-M 10.2. MACE-OMol-0 runs out in float64; it fits with
+`kwargs = { enable_cueq = true }` (8.3 GB, same energies; needs cuequivariance in
+that environment) or with `dtype = "float32"` (9.6). SevenNet-Omni runs out, with
+or without D3. With `[parallel]`, every slot loads a model of its own.
+
 **The relaxation** is `stages`, in order, each from where the previous one
 ended; the last must be a minimization, which uses `[relaxation]` (optimizer,
-`fmax`, `max_steps`, `relax_cell`), as for the `ase` engine. A structure that
-has not reached `fmax` in `max_steps` is discarded, and the end of each cycle
-reports how much of the budget the relaxations needed. An `npt` stage
+`fmax`, `max_stress`, `cell_factor`, `max_steps`, `relax_cell`), as for the
+`ase` engine. A structure that has not reached `fmax` and `max_stress` in
+`max_steps` is discarded, and the end of each cycle reports how much of the
+budget the relaxations needed. An `npt` stage
 (Berendsen, anisotropic cell, in ASE) is available but **not validated**
 against the LAMMPS protocol of the article, and the log says so.
 
@@ -688,10 +696,31 @@ errors deciding the outcome (the "oracle" fitness of GAmuza: Kadan et al.,
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `optimizer` | string | `"FIRE"` | `"FIRE"`, `"BFGS"`, `"LBFGS"`, `"BFGSLineSearch"` or `"GPMin"` |
+| `optimizer` | string | `"LBFGS"` | `"LBFGS"`, `"FIRE"`, `"BFGS"`, `"BFGSLineSearch"` or `"GPMin"` |
 | `fmax` | number | `0.05` | convergence: largest force, eV/Å |
-| `max_steps` | integer | `500` | a relaxation not converged by then is discarded; the end of each cycle reports how much of this budget the relaxations needed |
+| `max_stress` | number ≥ 0 | `0.05` | convergence: largest component of the stress left on the cell, GPa. `0`: not checked |
+| `cell_factor` | number ≥ 0 | `30.0` | divides the force that ASE's cell filter makes of the stress: smaller moves the cell more. `0`: the number of atoms, ASE's default |
+| `max_steps` | integer | `1000` | a relaxation not converged by then is discarded; the end of each cycle reports how much of this budget the relaxations needed |
 | `relax_cell` | boolean | `true` | relax the cell as well as the positions |
+
+**Why the stress has a limit of its own.** ASE's cell filter turns the stress
+into a force, stress × volume ÷ `cell_factor`, and compares it with `fmax`.
+With its default factor, the number of atoms, a molecular crystal (about 10 Å³
+per atom) passes `fmax = 0.05` with up to ~0.8 GPa left on it. That was the
+relaxation of these engines before `max_stress`. On 20 freshly generated
+candidates (10 of naphthalene, 36 atoms; 10 of TMPA-An, 336; MACE-OFF23 small),
+FIRE to `fmax = 0.05` called 18 converged. None was below 0.05 GPa, and the
+median energy was 18 (naphthalene) and 29 kJ/mol per molecule (TMPA-An) above
+the lowest found from the same start. With the defaults above, 18 of 20 ended
+below 0.05 GPa, in a median of 120 (TMPA-An) and 300 steps (naphthalene), 582
+at most. The other two: one was still oscillating at 1000 steps, and in one the
+potential fused two carbons, whatever the optimizer. FIRE with the same
+criteria converged 10 of 20.
+
+A run started before `max_stress` existed must not be resumed with these
+defaults: its energies would not be comparable. To continue it, write
+`optimizer = "FIRE"`, `max_steps = 500`, `max_stress = 0` and `cell_factor = 0`
+(`cryal convert` writes them for an old `ase` or `uma` input).
 
 ### `[[level]]` — several levels of theory, one after the other
 
