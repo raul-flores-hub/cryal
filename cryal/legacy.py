@@ -290,6 +290,11 @@ def legacy_to_tables(raw: dict) -> Tuple[Dict[str, Dict[str, object]], List[str]
         put("relaxation", "max_stress", 0.0)
         put("relaxation", "cell_factor", 0.0)
 
+    # UMA's mode was "default" when left out; cryal.toml's is "single_point".
+    if tables.get("backend", {}).get("engine") in ("uma", "fairchem") and \
+            "inference_settings" not in tables.get("backend.uma", {}):
+        put("backend.uma", "inference_settings", "default")
+
     unread = sorted(k for k in raw if k not in _KEYS and k not in _COMBINED)
     return tables, unread, notes
 

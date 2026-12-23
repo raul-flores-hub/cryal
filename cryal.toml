@@ -77,8 +77,8 @@ species = ["C", "H"]                  # element order for LAMMPS atom types; mus
 # model              = "uma-s-1p1"    # checkpoint; older fairchem does not list 1p2
 # task               = "omc"          # MANDATORY, no default
 # device             = "cuda"         # "cuda" or "cpu"
-# inference_settings = "default"      # "default" or a preset name; do NOT build
-#                                     # an InferenceSettings object by hand
+# inference_settings = "single_point" # fairchem's mode; older versions (2.13) call it
+#                                     # "default"
 
 # [backend.mlip_worker]
 # Only read when engine = "mlip_worker". The potential runs in a worker process

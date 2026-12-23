@@ -92,7 +92,7 @@ class Config:
     uma_model:           str  = "uma-s-1p1"
     uma_task:            str  = ""
     uma_device:          str  = "cuda"
-    uma_inference_settings: str = "default"
+    uma_inference_settings: str = "single_point"
 
     # --- BACKEND: nvalchemi ---
     # NVIDIA ALCHEMI Toolkit, run by a worker process in its own environment

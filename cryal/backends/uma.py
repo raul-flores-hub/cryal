@@ -73,6 +73,28 @@ def _installed_tasks():
         return _KNOWN_TASKS
 
 
+def _check_inference_settings(name: str, guess=None):
+    """Refuse a mode this fairchem does not have, before anything is relaxed.
+
+    The names changed with the versions: 2.27 has "single_point" and refuses
+    "default"; 2.13 has "default" and does not know "single_point". `guess` is
+    fairchem's own resolver.
+    """
+    if guess is None:
+        try:
+            from fairchem.core.units.mlip_unit.api.inference import \
+                guess_inference_settings as guess
+        except ImportError:
+            return      # moved: fairchem answers for itself when the model loads
+    try:
+        guess(name)
+    except Exception as e:
+        raise ValueError(
+            f"backend.uma.inference_settings '{name}' is not a mode of the installed "
+            f"fairchem — {e}\n(\"single_point\" is for recent versions, 2.27 for one; "
+            "older ones, such as 2.13, call theirs \"default\".)") from None
+
+
 def _available_models():
     try:
         from fairchem.core import pretrained_mlip
@@ -137,6 +159,8 @@ class UmaBackend(AseCalculatorBackend):
         device = (getattr(cfg, "uma_device", "cuda") or "cuda").strip()
         if device not in ("cuda", "cpu"):
             raise ValueError(f"backend.uma.device must be 'cuda' or 'cpu', got '{device}'")
+
+        _check_inference_settings(cfg.uma_inference_settings)
 
         if getattr(cfg, "ase_optimizer", "FIRE") not in cls._optimizers():
             raise ValueError(

@@ -30,7 +30,8 @@ import unittest
 
 from cryal.backends import available_backends, backend_class
 from cryal.backends.ase_calculator import AseCalculatorBackend
-from cryal.backends.uma import UmaBackend, _installed_tasks
+from cryal.backends.uma import (UmaBackend, _check_inference_settings,
+                                _installed_tasks)
 from cryal.config import Config
 
 try:
@@ -75,13 +76,31 @@ class TestConfig(unittest.TestCase):
         # Deliberate: a default would pick a domain for the user in silence.
         self.assertEqual(Config().uma_task, "")
 
+    def test_a_mode_this_fairchem_lacks_is_refused_with_the_other_name(self):
+        def old_fairchem(name):     # as 2.13 does
+            assert name in ("default", "turbo"), "must be one of default, turbo"
+        self.assertEqual(Config().uma_inference_settings, "single_point")
+        _check_inference_settings("default", old_fairchem)
+        with self.assertRaises(ValueError) as cm:
+            _check_inference_settings(Config().uma_inference_settings, old_fairchem)
+        self.assertIn("default, turbo", str(cm.exception))
+        self.assertIn("backend.uma.inference_settings", str(cm.exception))
+
+    def test_an_old_input_keeps_the_mode_it_had(self):
+        from cryal.legacy import legacy_to_tables
+        def mode(**raw):
+            return legacy_to_tables(raw)[0].get("backend.uma", {}).get("inference_settings")
+        self.assertEqual(mode(energybackend="uma"), "default")
+        self.assertEqual(mode(energybackend="uma", umainferencesettings="turbo"), "turbo")
+        self.assertIsNone(mode(energybackend="ase"))
+
     def test_keys_are_parsed(self):
         import os, tempfile
         from cryal.config import load_config
         text = ('[general]\nmolecule = "examples/benzene.xyz"\nZ = 4\n'
                 '[backend]\nengine = "uma"\n'
                 '[backend.uma]\nmodel = "uma-s-1p1"\ntask = "omc"\n'
-                'device = "cpu"\ninference_settings = "default"\n')
+                'device = "cpu"\n')
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
             f.write(text); path = f.name
         try:
@@ -130,6 +149,11 @@ class TestValidation(unittest.TestCase):
     def test_a_bad_optimizer_is_refused(self):
         with self.assertRaises(ValueError):
             self._check(uma_task="omc", ase_optimizer="gradient_descent")
+
+    def test_a_mode_it_does_not_have_is_refused(self):
+        with self.assertRaises(ValueError) as cm:
+            self._check(uma_task="omc", uma_inference_settings="no_such_mode")
+        self.assertIn("no_such_mode", str(cm.exception))
 
     def test_the_task_list_comes_from_the_installation(self):
         # Hardcoding it would reject a valid head on a newer fairchem: 2.13.0

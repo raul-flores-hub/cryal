@@ -496,7 +496,7 @@ LAMMPS script. With `[parallel]`, its local slots are limited to one.
 | `model` | string | `"uma-s-1p1"` | UMA checkpoint |
 | `task` | string | `""` | **mandatory, no default**: `"omc"` (organic molecular crystals — the one for CSP), `"omat"`, `"oc20"`, `"omol"`, `"odac"`. Each head has its own zero of energy |
 | `device` | string | `"cuda"` | `"cuda"` or `"cpu"` |
-| `inference_settings` | string | `"default"` | `"default"` or a preset name |
+| `inference_settings` | string | `"single_point"` | the mode, by the name the installed fairchem gives it. 2.27 refuses the old `"default"`; versions such as 2.13 know only `"default"` and `"turbo"`. Checked when the run starts. Energies in different modes may differ slightly: keep one per run |
 
 ### `[backend.nvalchemi]` — read when `engine = "nvalchemi"`
 
