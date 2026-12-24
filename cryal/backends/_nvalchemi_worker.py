@@ -95,6 +95,38 @@ def atoms_to_dict(a):
             "pbc": [bool(x) for x in a.pbc]}
 
 
+def refusal(model):
+    """Why nvalchemi's MACE wrapper cannot run this model, or None.
+
+    It passes the model neither a head nor a charge and spin. With several
+    heads MACE then answers with the first one, whatever was wanted, and says
+    nothing; a model that reads charge and spin stops at its first call.
+    """
+    heads = list(getattr(model, "heads", None) or [])
+    if len(heads) > 1:
+        return (f"it has {len(heads)} heads ({', '.join(map(str, heads))}) and nvalchemi "
+                "would use the first one, without saying so")
+    if getattr(model, "joint_embedding", None) is not None:
+        return "it needs the charge and spin of each structure, which nvalchemi does not pass"
+    if "polar" in type(model).__name__.lower():
+        return "nvalchemi has no long-range electrostatics for MACE-POLAR models"
+    return None
+
+
+def check_model(path):
+    """`--check MODEL`: print why the model cannot be used and return 1, or 0."""
+    import warnings
+    warnings.filterwarnings("ignore")
+    import torch
+    try:
+        why = refusal(torch.load(path, weights_only=False, map_location="cpu"))
+    except Exception as e:
+        why = f"this environment cannot load it: {type(e).__name__}: {str(e)[:300]}"
+    if why:
+        print("REFUSED: " + " ".join(why.split()))
+    return 1 if why else 0
+
+
 # A cell below this volume per atom has collapsed: more than ten times denser
 # than diamond (5.7 Å³ per atom), far beyond any molecular crystal at 3000 bar.
 MIN_VOLUME_PER_ATOM = 0.5      # Å³
@@ -136,6 +168,9 @@ def main(task_path, result_path):
     device = torch.device(task["device"])
     dtype = {"float32": torch.float32, "float64": torch.float64}[task["dtype"]]
     raw = torch.load(task["model"], weights_only=False, map_location="cpu")
+    why = refusal(raw)
+    if why:
+        raise SystemExit(f"{task['model']}: {why}")
     e0 = dict(zip(raw.atomic_numbers.tolist(),
                   raw.atomic_energies_fn.atomic_energies.tolist()))
     del raw
@@ -319,5 +354,8 @@ def main(task_path, result_path):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        raise SystemExit("usage: _nvalchemi_worker.py task.json result.json")
+        raise SystemExit("usage: _nvalchemi_worker.py task.json result.json\n"
+                         "       _nvalchemi_worker.py --check MODEL")
+    if sys.argv[1] == "--check":
+        sys.exit(check_model(sys.argv[2]))
     main(sys.argv[1], sys.argv[2])

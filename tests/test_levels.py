@@ -273,10 +273,12 @@ class TestNvalchemiLevels(Base):
                 '[integrity]\nenabled = false\n'
                 + level.format(n="a", py=sys.executable, m=model)
                 + level.format(n="b", py=sys.executable, m=model))
-        cfg = self.load(body)
+        fake = mock.patch.object(NVA, "WORKER", os.path.join(here, "fake_nvalchemi_worker.py"))
+        with fake:                      # reading the input asks the worker about the model
+            cfg = self.load(body)
         steps = os.path.join(self.tmp, "steps")
         dirs = [os.path.join(steps, f"cycle000_struct0000{i}") for i in range(3)]
-        with mock.patch.object(NVA, "WORKER", os.path.join(here, "fake_nvalchemi_worker.py")), \
+        with fake, \
              mock.patch.dict(os.environ, {"FAKE_NVA_LOG": calls,
                                           "FAKE_NVA_FAIL": "cycle000_struct00001_level1_a"}):
             out = get_backend(cfg, self.logger).evaluate_batch(

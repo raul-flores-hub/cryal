@@ -85,6 +85,31 @@ def worker_env() -> dict:
     return env
 
 
+#: What each (interpreter, model file) answered: a run validates its input more
+#: than once, and every question loads the model.
+_CHECKED = {}
+
+
+def model_refusal(python: str, model: str):
+    """
+    Why the worker could not run this model, or None. Asked of the worker, in
+    its own environment, which is the one that has to load the file.
+    """
+    path = os.path.abspath(model)
+    key = (python, path, os.path.getmtime(path))
+    if key not in _CHECKED:
+        try:
+            proc = subprocess.run([python, "-I", WORKER, "--check", path], text=True,
+                                  capture_output=True, env=worker_env(), timeout=600)
+        except Exception as e:
+            return f"the check could not run: {e}"
+        lines = [l for l in (proc.stdout + "\n" + proc.stderr).splitlines() if l.strip()]
+        told = [l[len("REFUSED: "):] for l in lines if l.startswith("REFUSED: ")]
+        _CHECKED[key] = None if proc.returncode == 0 else (
+            told[0] if told else f"the check failed: {lines[-1] if lines else 'no output'}")
+    return _CHECKED[key]
+
+
 @register
 class NvalchemiBackend(EnergyBackend):
     """A batch of structures relaxed by an nvalchemi worker process."""
@@ -105,6 +130,13 @@ class NvalchemiBackend(EnergyBackend):
             raise ValueError("backend.nvalchemi.model: required — a MACE .model file")
         if not os.path.isfile(cfg.nva_model):
             raise FileNotFoundError(f"backend.nvalchemi.model not found: {cfg.nva_model}")
+        why = model_refusal(cfg.nva_python, cfg.nva_model)
+        if why:
+            raise ValueError(
+                f"backend.nvalchemi.model: {os.path.basename(cfg.nva_model)} cannot be used "
+                f"with this engine — {why}. It takes MACE models with a single head, such as "
+                "MACE-OFF23 and MACE-OFF24. For MACE-MH-1, MACE-OMol and MACE-POLAR-1 use "
+                "backend.engine = \"mlip_worker\"")
 
     def describe(self) -> str:
         c = self.cfg

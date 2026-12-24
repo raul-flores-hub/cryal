@@ -542,7 +542,7 @@ nvalchemi, once in 27. Keep one engine for a whole search. Not available with
 | key | type | default | meaning |
 |---|---|---|---|
 | `python` | string | `""` | **required**: the interpreter of the nvalchemi environment, e.g. `"/home/me/nvalchemi/bin/python"` |
-| `model` | string | `""` | **required**: a MACE `.model` file |
+| `model` | string | `""` | **required**: a MACE `.model` file with a single head, such as MACE-OFF23 or MACE-OFF24. Checked when the input is read: models with several heads (MACE-MH-1), that take charge and spin (MACE-OMol) or with long-range electrostatics (MACE-POLAR-1) are refused; `mlip_worker` runs them |
 | `device` | string | `"cuda"` | |
 | `dtype` | `"float32"` or `"float64"` | `"float32"` | `"float64"` is slower and uses more memory; for checking |
 | `cueq` | boolean | `true` | cuEquivariance kernels |

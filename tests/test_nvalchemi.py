@@ -39,6 +39,7 @@ from cryal import search as S
 from cryal.active_learning import LEDGER_FILE, PLAN_FILE
 from cryal.backends import backend_class, get_backend
 from cryal.backends import nvalchemi as NVA
+from cryal.backends._nvalchemi_worker import refusal
 from cryal.config import load_config
 from cryal.structure_gen import generate_structures
 from tests.test_genetic import BENZENE, run_config
@@ -114,6 +115,33 @@ class TestConfig(NvaCase):
                     'stages = [{ temperature = 5, pressure = 1, steps = 1.5 }]'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 load_config(self.toml(bad + "\n"))
+
+    def test_a_model_the_worker_refuses_stops_the_run_at_the_start(self):
+        path = self.toml("")
+        with mock.patch.dict(os.environ, {"FAKE_NVA_REFUSE": "REFUSED: it has 6 heads"}):
+            with self.assertRaises(ValueError) as ctx:
+                load_config(path)
+        self.assertIn("it has 6 heads", str(ctx.exception))
+        self.assertIn("mlip_worker", str(ctx.exception))
+
+    def test_a_check_that_breaks_is_not_taken_for_a_yes(self):
+        path = self.toml("")
+        with mock.patch.dict(os.environ, {"FAKE_NVA_REFUSE": "ImportError: no torch"}):
+            with self.assertRaises(ValueError) as ctx:
+                load_config(path)
+        self.assertIn("ImportError: no torch", str(ctx.exception))
+
+    def test_what_the_wrapper_cannot_run(self):
+        class Model:
+            def __init__(self, **kw):
+                self.__dict__.update(kw)
+        class PolarMACE(Model):
+            pass
+        self.assertIsNone(refusal(Model()))                      # MACE-OFF23 has no heads
+        self.assertIsNone(refusal(Model(heads=["Default"])))
+        self.assertIn("omol, omat_pbe", refusal(Model(heads=["omol", "omat_pbe"])))
+        self.assertIn("charge and spin", refusal(Model(heads=["omol"], joint_embedding=1)))
+        self.assertIn("electrostatics", refusal(PolarMACE()))
 
     def test_python_and_model_are_required(self):
         path = os.path.join(self.tmp, "cryal.toml")

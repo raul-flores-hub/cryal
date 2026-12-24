@@ -12,6 +12,11 @@ import os
 import sys
 import time
 
+if sys.argv[1] == "--check":
+    why = os.environ.get("FAKE_NVA_REFUSE")
+    if why:
+        print(why)
+    sys.exit(1 if why else 0)
 task_path, result_path = sys.argv[1], sys.argv[2]
 task = json.load(open(task_path))
 if os.environ.get("FAKE_NVA_SLEEP"):
