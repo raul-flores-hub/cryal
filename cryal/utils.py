@@ -22,6 +22,7 @@ Includes:
   - Molecular unwrapping (MIC)
   - Density computation
   - Cell parameter extraction
+  - Space group of a relaxed structure
 """
 
 import logging
@@ -307,6 +308,37 @@ def cell_params_dict(atoms) -> dict:
     return {'a': cp[0], 'b': cp[1], 'c': cp[2],
             'alpha': cp[3], 'beta': cp[4], 'gamma': cp[5],
             'volume': atoms.get_volume()}
+
+
+# Tolerances (Å) at which the relaxed structure's space group is recorded.
+# More than one, because no single value reads a relaxed molecular crystal
+# reliably: an annealed structure keeps a residue of the generator's symmetry
+# that a loose tolerance can call a group the crystal does not have (in the
+# article's TMPA-An run, centrosymmetric C2/c minima were labelled Cc), while a
+# tight one misses symmetry the relaxation left only approximately exact.
+# These are the three of the symmetry diagnostic run on the protocol-E
+# databases, with 0.1 Å as the reading to start from.
+RELAXED_SYMPREC = (0.01, 0.1, 0.2)
+
+
+def relaxed_space_groups(atoms, symprecs=RELAXED_SYMPREC) -> dict:
+    """Space-group number spglib finds in `atoms` at each tolerance.
+
+    Returns {"0.01": n, "0.1": n, "0.2": n} (string keys, so the record reads
+    the same before and after a JSON round trip). A tolerance at which spglib
+    finds nothing, or fails, gets None: this is a description of the result
+    and must never cost a run its structure.
+    """
+    import spglib
+    cell = (atoms.cell.array, atoms.get_scaled_positions(), atoms.numbers)
+    out = {}
+    for p in symprecs:
+        try:
+            d = spglib.get_symmetry_dataset(cell, symprec=p)
+            out[str(p)] = int(d.number) if d is not None else None
+        except Exception:
+            out[str(p)] = None
+    return out
 
 
 def inter_min_distance(atoms, molecules) -> float:
