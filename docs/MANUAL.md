@@ -76,10 +76,10 @@ species = ["C", "H", "N", "O"] # same elements, same order as pair_coeff in the 
 min_axis = 6.0                 # Å; scale with your molecule (§6, [cell])
 
 [chpi]
-enabled = false                # off, as in the article (also the default)
+enabled = false                # off, the default
 ```
 
-That runs BACH, the published method, with the LAMMPS/MACE-OFF23 backend and
+That runs BACH, the default method, with the LAMMPS/MACE-OFF23 backend and
 the relaxation protocol of `in_v3.lammps`. Two things deserve thought for any
 new molecule: `cell.min_axis` (the default,
 9 Å, suits a large molecule and rejects every cell of a small one), and the
@@ -130,13 +130,13 @@ what the structure becomes. Their records have `space_group = null`.
 
 ### 4.1 BACH (`algorithm = "bach"`)
 
-The method of the article. Each cycle a Gaussian process is trained on every
-structure evaluated so far — features `(a, b, c, α, β, γ, ρ)` → energy — and
-Expected Improvement is maximized over `gp.ei_candidates` random points. The
-best `gp.ei_suggestions` points bias half of the next batch (their β and volume
-are what the generator uses); the other half is random; and up to a quarter of
-a batch more is perturbed copies of the `active_learning.pool_size` best
-structures (the "pool").
+Bayesian Active Crystal Hopping, CrYAL's own method and the default. Each cycle
+a Gaussian process is trained on every structure evaluated so far — features
+`(a, b, c, α, β, γ, ρ)` → energy — and Expected Improvement is maximized over
+`gp.ei_candidates` random points. The best `gp.ei_suggestions` points bias half
+of the next batch (their β and volume are what the generator uses); the other
+half is random; and up to a quarter of a batch more is perturbed copies of the
+`active_learning.pool_size` best structures (the "pool").
 
 ```toml
 [general]
@@ -166,8 +166,8 @@ pure random search — the pool of perturbed incumbents stays — which is what
 axis ratio as an eighth GP feature, and the biased half reproduces the
 suggested ratio. Off by default.
 
-**Variants of the acquisition.** Left out, these keys are the published method,
-draw for draw (a test holds the default path to the published function).
+**Variants of the acquisition.** Left out, these keys give plain Expected
+Improvement.
 
 | key | value | effect |
 |---|---|---|
@@ -223,7 +223,7 @@ operators = { crossover = 0.5, strain = 0.1, rotation = 0.1, translation = 0.1 }
   rotation or translation; otherwise the input is refused.
 - A child that cannot be built is replaced by a random structure, so the
   number of relaxations per cycle does not change.
-- `ga_fraction = 0`, the default, is BACH as published. `ga_fraction = 1`
+- `ga_fraction = 0`, the default, is BACH alone. `ga_fraction = 1`
   removes the random exploration altogether.
 - What `[ga]` keys mean: §4.4. What "distinct" means: `[duplicates]`, §6.
 
@@ -320,8 +320,7 @@ fraction_mutated = 0.5
 - **The moves keep their weights.** A trial whose molecules clash beyond repair
   is drawn again with the same move, up to 50 times; only then is another move
   tried, and the log says so. With large molecules some moves fit far less
-  often than others (for TMPA-An, 84 atoms: 14 of 40 rotations, 30 of 40
-  strains, all 40 translations).
+  often than others, rotations least of all.
 - Trials that no move can build are replaced by random structures.
 
 ### 4.6 Particle swarm (`algorithm = "pso"`)
@@ -370,10 +369,10 @@ structures, with a small random velocity.
 - **Steps that do not fit are shortened.** If the molecules clash beyond repair
   at the end of a step, the whole velocity is halved, down to 1/8, until the
   structure can be built, and the particle keeps that shorter velocity. Small
-  molecules hardly need it; for TMPA-An (84 atoms, Z = 4) 1 of 40 full steps
-  could be built, and 32 of 40 at a quarter. The log counts the shortened
-  steps. A particle for which not even 1/8 fits stays where it is, and a
-  random structure takes its place in the cycle.
+  molecules hardly need it; for large flexible ones hardly any full step can be
+  built, and most can at a quarter. The log counts the shortened steps. A
+  particle for which not even 1/8 fits stays where it is, and a random
+  structure takes its place in the cycle.
 
 ### 4.7 CMA-ES (`algorithm = "cmaes"`)
 
@@ -440,14 +439,14 @@ contributed (`biased`, `random`, `perturb`, `seed`, each GA operator, `hop`,
 `pso`, `cmaes`) and which one found a new best; `final_report.json` keeps the
 totals under `source_stats`.
 
-When the answer is known (a benchmark molecule), two more tools say whether a
-search found it, and how fast. `tools/compack_like.py A.cif B.cif` is the
-article's comparison: a reimplementation of COMPACK's 20-molecule cluster test,
-and the two structures count as the same packing when all 20 molecules match
-and their RMSD is at most 0.8 Å, both minimized with the same model. And
-`engine = "oracle"` (`[backend.oracle]`) replaces the energy with the
-fingerprint distance to the known structure, so searches can be compared on how
-fast they approach it without paying for, or depending on, an energy model.
+When the answer is known (a crystal already solved), two more tools say whether
+a search found it, and how fast. `tools/compack_like.py A.cif B.cif` compares
+two packings with a reimplementation of COMPACK's 20-molecule cluster test: the
+two structures count as the same packing when all 20 molecules match and their
+RMSD is at most 0.8 Å, both minimized with the same model. And `engine =
+"oracle"` (`[backend.oracle]`) replaces the energy with the fingerprint
+distance to the known structure, so searches can be compared on how fast they
+approach it without paying for, or depending on, an energy model.
 
 Two cautions. Change only the algorithm between runs, or the comparison
 measures something else. And a fixed `random_seed` does not make two runs
@@ -477,7 +476,7 @@ key is left out. Where the shipped `cryal.toml` sets something else, it says
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `engine` | string | `"lammps_mace"` | `"lammps_mace"` (external LAMMPS with MACE-OFF23, the published run), `"ase"` (any ASE calculator, in process), `"uma"` (Meta's UMA, in process), `"nvalchemi"` (NVIDIA ALCHEMI Toolkit, batches on one GPU, in its own environment), `"mlip_worker"` (a machine-learned potential in its own environment, through a preset per family; below), `"oracle"` (no energy: the distance to a known structure, to test searches; below) |
+| `engine` | string | `"lammps_mace"` | `"lammps_mace"` (external LAMMPS with MACE-OFF23), `"ase"` (any ASE calculator, in process), `"uma"` (Meta's UMA, in process), `"nvalchemi"` (NVIDIA ALCHEMI Toolkit, batches on one GPU, in its own environment), `"mlip_worker"` (a machine-learned potential in its own environment, through a preset per family; below), `"oracle"` (no energy: the distance to a known structure, to test searches; below) |
 | `energy_sanity_max` | number or `false` | `-100.0` | total energies (eV per cell) above this count as a failed relaxation; `false` switches the check off. Calibrated for MACE-OFF: another potential's zero of energy may need another value |
 
 Energies from different engines or potentials are not comparable: never merge
@@ -487,7 +486,7 @@ databases built with different backends, and keep the backend when resuming.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `input` | string | `"in_v3.lammps"` | LAMMPS input script for the relaxation. The shipped one is the article's protocol: a staged NPT anneal on a triclinic cell (20 K at 3000 bar, then 20 → 10 K and 10 K at 1 bar; 0.4 fs, 12 000 steps), then a conjugate-gradient minimization in which the cell is also relaxed isotropically at 1 bar (`fix box/relax iso`) |
+| `input` | string | `"in_v3.lammps"` | LAMMPS input script for the relaxation. The shipped one is a staged NPT anneal on a triclinic cell (20 K at 3000 bar, then 20 → 10 K and 10 K at 1 bar; 0.4 fs, 12 000 steps), then a conjugate-gradient minimization in which the cell is also relaxed isotropically at 1 bar (`fix box/relax iso`) |
 | `command` | string | `"lmp"` | how to start LAMMPS. MACE needs the Kokkos GPU build: e.g. `"lmp -k on g 1 -sf kk -pk kokkos newton on neigh half"` (that is the example's value) |
 | `species` | list of strings | `["C", "H", "O", "N"]` | element order of the LAMMPS atom types; must match `pair_coeff` and `mass` in the script. (example: `["C", "H"]`) |
 
@@ -535,10 +534,10 @@ per cell for organic crystals of 336 atoms), the split reproduces float64 to
 for the rest of the batch; a stage whose neighbour list overflows (a cell
 squeezed by the 3000 bar stage) is repeated with room for more neighbours.
 
-**It is a different engine, not a faster LAMMPS.** On 30 TMPA-An candidates,
-LAMMPS run twice ended in the same structure 10 times out of 10; LAMMPS and
-nvalchemi, once in 27. Keep one engine for a whole search. Not available with
-`[parallel]`.
+**It is a different engine, not a faster LAMMPS.** From the same candidates,
+LAMMPS run twice ends in the same structures, while LAMMPS and nvalchemi mostly
+end in different ones: their anneals lead to different basins. Keep one engine
+for a whole search. Not available with `[parallel]`.
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -578,13 +577,13 @@ SevenNet's environment, as checked: `python3.12 -m venv ~/sevennet &&
 ~/sevennet/bin/pip install "torch<2.16" sevenn==0.13.0 torch-dftd ase`
 (SevenNet-Nano is not in sevenn 0.13.0). Through the worker, SevenNet-Omni
 (`mpa` + D3(BJ), PBE) gives exactly the energy of `SevenNetCalculator` plus
-torch-dftd called directly on 336-atom TMPA-An cells.
+torch-dftd called directly.
 
 DeePMD-kit's environment, as checked: `python3.12 -m venv ~/deepmd &&
 ~/deepmd/bin/pip install "deepmd-kit[torch]==3.2.1" ase` (it pins torch 2.11);
 DPA-4 models from `deepmodelingcommunity` on Hugging Face, no registration.
 Through the worker, DPA4-Neo-OMol25 gives the energy of `DP()` called directly
-to within 5e-6 eV per 336-atom TMPA-An cell, which is DP's own run-to-run
+to within 5e-6 eV for a 336-atom cell, which is DP's own run-to-run
 spread (its float32 network). **A trap when checking by hand:** an ASE
 calculator recomputes only when positions, cell or atoms change, not
 `atoms.info`, so changing `charge_spin` on the same structure returns the
@@ -595,16 +594,14 @@ MACE-POLAR-1's environment, as checked: `python3.12 -m venv ~/mace-foundations
 git+https://github.com/WillBaldwin0/graph_electrostatics.git@v0.4.4`. **torch
 2.16 no longer has `torch.jit.script`, which e3nn 0.4.4 (pinned by mace-torch)
 uses on import**: pip installs 2.16 unless told otherwise. Through the worker,
-polar-1-m gives exactly the energy of `mace_polar()` called directly on
-336-atom TMPA-An cells.
+polar-1-m gives exactly the energy of `mace_polar()` called directly.
 
 UMA's environment, as on the machine it was checked on (fairchem-core 2.27.0,
 torch 2.13, RTX 5070): `python3.12 -m venv ~/fairchem && ~/fairchem/bin/pip
 install fairchem-core`, plus access to `facebook/UMA` on Hugging Face and a
 token saved with `huggingface-cli login` (the checkpoint downloads on first
 use). Through the worker, uma-s-1p2p1 (`omc`, `single_point_fp64`) gives
-exactly the energy of `FAIRChemCalculator` called directly on 336-atom TMPA-An
-cells.
+exactly the energy of `FAIRChemCalculator` called directly.
 
 **How candidates reach the worker.** A serial run gives it a cycle's
 candidates in batches of `batch_size`, one process per batch, in
@@ -618,12 +615,13 @@ saw), and a remote worker runs the potential from its own environment
 copied to the workers like a LAMMPS input). The model is then loaded once per
 candidate; MACE-OFF23 small loads in about 2 s.
 
-**GPU memory**, as measured for one 336-atom cell (TMPA-An) on a 12 GB RTX 5070,
-desktop included: DPA4-Neo 3.9 GB, MACE-OFF24 medium 5.9, UMA-S `omc` 6.8,
-MACE-MH-1 7.9, MACE-POLAR-1-M 10.2. MACE-OMol-0 runs out in float64; it fits with
-`kwargs = { enable_cueq = true }` (8.3 GB, same energies; needs cuequivariance in
-that environment) or with `dtype = "float32"` (9.6). SevenNet-Omni runs out, with
-or without D3. With `[parallel]`, every slot loads a model of its own.
+**GPU memory**, as measured for one organic cell of 336 atoms on a 12 GB RTX
+5070, desktop included: DPA4-Neo 3.9 GB, MACE-OFF24 medium 5.9, UMA-S `omc`
+6.8, MACE-MH-1 7.9, MACE-POLAR-1-M 10.2. MACE-OMol-0 runs out in float64; it
+fits with `kwargs = { enable_cueq = true }` (8.3 GB, same energies; needs
+cuequivariance in that environment) or with `dtype = "float32"` (9.6).
+SevenNet-Omni runs out, with or without D3. With `[parallel]`, every slot loads
+a model of its own.
 
 **The relaxation** is `stages`, in order, each from where the previous one
 ended; the last must be a minimization, which uses `[relaxation]` (optimizer,
@@ -632,7 +630,7 @@ ended; the last must be a minimization, which uses `[relaxation]` (optimizer,
 `max_steps` is discarded, and the end of each cycle reports how much of the
 budget the relaxations needed. An `npt` stage
 (Berendsen, anisotropic cell, in ASE) is available but **not validated**
-against the LAMMPS protocol of the article, and the log says so.
+against the shipped LAMMPS protocol, and the log says so.
 
 **One model per run.** The worker reports what ran: the preset, the model and
 the sha256 of its weights file, the head, the dispersion, the dtype and the
@@ -695,10 +693,10 @@ errors deciding the outcome (the "oracle" fitness of GAmuza: Kadan et al.,
 
 - **Use the reference minimized with the model the search relaxes with.** The
   fingerprint moves with density, and a room-temperature structure is ~8 % less
-  dense than the same packing at 0 K. On the benchmark's anthracene search, the
-  score told the experimental packing from the rest with an AUC of 0.63 against
-  the room-temperature CIF, and of 0.995 against that CIF minimized with
-  MACE-OFF23 small.
+  dense than the same packing at 0 K. In an anthracene search, the score told
+  the experimental packing from the rest with an AUC of 0.63 against the
+  room-temperature CIF, and of 0.995 against that CIF minimized with MACE-OFF23
+  small.
 - Alone, the bench is geometric: structures are scored as generated or bred,
   unrelaxed. As the last level of a `[[level]]` chain it scores the minimum
   the levels before it reached.
@@ -721,14 +719,13 @@ into a force, stress × volume ÷ `cell_factor`, and compares it with `fmax`.
 With its default factor, the number of atoms, a molecular crystal (about 10 Å³
 per atom) passes `fmax = 0.05` with up to ~0.8 GPa left on it. That was the
 relaxation of these engines before `max_stress`. On 20 freshly generated
-candidates (10 of naphthalene, 36 atoms; 10 of TMPA-An, 336; MACE-OFF23 small),
-FIRE to `fmax = 0.05` called 18 converged. None was below 0.05 GPa, and the
-median energy was 18 (naphthalene) and 29 kJ/mol per molecule (TMPA-An) above
-the lowest found from the same start. With the defaults above, 18 of 20 ended
-below 0.05 GPa, in a median of 120 (TMPA-An) and 300 steps (naphthalene), 582
-at most. The other two: one was still oscillating at 1000 steps, and in one the
-potential fused two carbons, whatever the optimizer. FIRE with the same
-criteria converged 10 of 20.
+candidates (cells of 36 and 336 atoms, MACE-OFF23 small), FIRE to `fmax = 0.05`
+called 18 converged. None was below 0.05 GPa, and their median energy was 18
+(small cells) and 29 kJ/mol per molecule (large ones) above the lowest found
+from the same start. With the defaults above, 18 of 20 ended below 0.05 GPa, in
+a median of 120 to 300 steps and 582 at most. The other two: one was still
+oscillating at 1000 steps, and in one the potential fused two carbons, whatever
+the optimizer. FIRE with the same criteria converged 10 of 20.
 
 A run started before `max_stress` existed must not be resumed with these
 defaults: its energies would not be comparable. To continue it, write
@@ -817,14 +814,14 @@ max_steps = 300
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `cycles` | integer | `10` | cycles (generations) after cycle 0. **(example: `20`, the article's search)** |
+| `cycles` | integer | `10` | cycles (generations) after cycle 0. **(example: `20`)** |
 | `initial_structures` | integer | `100` | random structures in cycle 0 |
 | `initial_design` | `"random"` or `"maximin"` | `"random"` | how cycle 0's generated structures are chosen (below) |
 | `initial_pool_factor` | number ≥ 1 | `3.0` | with `"maximin"`: generate this many times `initial_structures` and keep `initial_structures` of them |
 | `structures_per_cycle` | integer | `50` | candidates per cycle; λ for CMA-ES |
 | `pool_size` | integer | `20` | BACH only: best structures whose perturbed copies join each cycle |
 | `max_no_improve_cycles` | integer | `3` | stop when the best energy has not improved (by `improvement_threshold`) for this many cycles |
-| `improvement_threshold` | number ≥ 0 | `1e-4` | eV per cell: a cycle whose best energy is within this of the previous cycle's counts as no improvement. `1e-4` is the published rule; a resumed run replays the rule with the value in the input |
+| `improvement_threshold` | number ≥ 0 | `1e-4` | eV per cell: a cycle whose best energy is within this of the previous cycle's counts as no improvement. A resumed run replays the rule with the value in the input |
 | `stop_completeness` | number in [0, 1] | `0` | also stop when the low-energy landscape is estimated this complete (below); `0`: off |
 | `completeness_estimator` | `"chao1"` or `"good_turing"` | `"chao1"` | which estimate `stop_completeness` is compared with |
 | `completeness_window` | number > 0 | `10.0` | kJ/mol per molecule above the best within which structures count |
@@ -846,11 +843,11 @@ cycles, and the seeds are added as before. Generating costs little (anthracene:
 300 structures in about 9 s); only the kept ones are relaxed.
 
 The choice is made before relaxation, while the GP learns from relaxed cells.
-On the benchmark's cycle-0 structures, relaxation scrambles distances in these
-features considerably (rank correlation 0.3–0.4 between distances before and
-after), yet a maximin subset picked before relaxing was still more spread out
-after it than random subsets of the same size. Whether that helps a search has
-not been measured.
+On the cycle-0 structures of 22 searches, relaxation scrambles distances in
+these features considerably (rank correlation 0.3–0.4 between distances before
+and after), yet a maximin subset picked before relaxing was still more spread
+out after it than random subsets of the same size. Whether that helps a search
+has not been measured.
 
 **Completeness.** Every cycle the log estimates how much of the low-energy
 landscape the run has seen, and `final_report.json` keeps the last estimate
@@ -875,8 +872,7 @@ cycle 1 has finished, nor with fewer than 20 observations in the window.
 
 - **The window.** 10 kJ/mol per molecule suits a model whose ranking can be
   trusted to about that, such as MACE-OFF24 medium. With a small model the
-  experimental structure can lie further up (the benchmark found phases that
-  small put above that window): widen it.
+  experimental structure can lie further up: widen it.
 - **Guided searches.** Both estimates assume the structures are drawn at random
   from a fixed distribution. `algorithm = "random"` comes close. BACH, the GA
   and basin hopping return on purpose to what they have found, repeat
@@ -888,7 +884,7 @@ the noise of both engines, so a structure found again with a slightly lower
 energy resets the count of cycles without improvement. The noise differs by
 engine:
 - **`lammps_mace`.** The full protocol is not deterministic (its MD stage), and
-  the same basin comes back a few meV per cell apart. In 24 benchmark searches,
+  the same basin comes back a few meV per cell apart. In 24 test searches,
   more than half of the resets were the same structure found again, less than
   0.1 kJ/mol per molecule lower. A threshold of **1–5 meV per cell** would have
   saved 15–20 % of the relaxations and lost nothing.
@@ -1115,15 +1111,14 @@ Whether these options help has not been measured in CrYAL yet.
 
 A greedy geometric step, applied to every candidate before relaxation, that
 moves molecules to bring H atoms to `d_target` from aromatic ring centroids.
-Needs RDKit. An ablation found that it does not improve the search, and the
-article's search ran with it off, and it is off unless `enabled = true`.
-An input converted by `cryal convert` from the old format, which turned it on
-when left out, gets `enabled = true` written into it, so the converted run is
-the old one.
+Needs RDKit. An ablation on nine systems found that it does not improve the
+search, so it is off unless `enabled = true`. An input converted by `cryal
+convert` from the old format, which turned it on when left out, gets `enabled =
+true` written into it, so the converted run is the old one.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | boolean | `false` | run the optimizer. The article's search ran without it |
+| `enabled` | boolean | `false` | run the optimizer |
 | `d_range` | `[low, high]` | `[2.6, 3.5]` | Å, H···centroid distances counted as a contact |
 | `d_target` | number | `3.0` | Å, the distance a move aims for |
 | `d_search` | number | `5.0` | Å, search radius when listing contacts. **(example: `6.0`)** |
@@ -1163,14 +1158,14 @@ blind search with the known structure makes it an informed one.
 | key | type | default | meaning |
 |---|---|---|---|
 | `enabled` | boolean | `true` | reject relaxations that broke or formed covalent bonds |
-| `bonds` | `"graph"` or `"stretch"` | `"graph"` | `"graph"`: the relaxed crystal's bonds (1.2 × the sum of covalent radii, periodic) must be exactly the molecule's, once per molecule; a broken bond, a new one or a hydrogen on another atom fails. `"stretch"`: only a molecule bond longer than `max_bond_ratio` × the sum of covalent radii fails (CrYAL ≤ 1.1 and the published runs) |
+| `bonds` | `"graph"` or `"stretch"` | `"graph"` | `"graph"`: the relaxed crystal's bonds (1.2 × the sum of covalent radii, periodic) must be exactly the molecule's, once per molecule; a broken bond, a new one or a hydrogen on another atom fails. `"stretch"`: only a molecule bond longer than `max_bond_ratio` × the sum of covalent radii fails (CrYAL ≤ 1.1) |
 | `max_bond_ratio` | number | `2.0` | `"stretch"` only: a bond is broken when longer than this × the sum of covalent radii |
 
 `"stretch"` lets through what a machine-learned potential can do to a molecule
 without pulling it apart: a ring that opens (its C–C at 2.1–2.9 Å, still below
-the 3.0 Å limit) or closes, a hydrogen that moves to another atom. In a
-22-system benchmark, 1.1 % of the relaxations that `"stretch"` accepted had
-such molecules, with LAMMPS and with nvalchemi alike, and one of them was the
+the 3.0 Å limit) or closes, a hydrogen that moves to another atom. In searches
+for 22 crystals, 1.1 % of the relaxations that `"stretch"` accepted had such
+molecules, with LAMMPS and with nvalchemi alike, and one of them was the
 lowest-energy structure of its search. `cryal convert` writes `bonds =
 "stretch"`, the check the old format ran.
 
