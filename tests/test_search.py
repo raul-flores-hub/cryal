@@ -26,6 +26,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from cryal import basin_hopping as BH
 from cryal import genetic as G
@@ -183,6 +184,37 @@ class TestBasinHopping(SearchCase):
         rep = self.report(out)
         self.assertEqual(rep['algorithm'], "basin_hopping")
         self.assertEqual(rep['config']['walkers'], 3)
+
+    def sources(self, fits, moves):
+        """What 40 trials were made by when a rotation is built only if fits()."""
+        out = os.path.join(self.tmp, "bh")
+        rotate, realize = BH.rotate, BH.realize
+        turned = []
+        def tagged(*a, **k):
+            turned.append(rotate(*a, **k))
+            return turned[-1]
+        def repair(child, *a, **k):
+            if any(child is t for t in turned) and not fits():
+                return None, "contacts"
+            return realize(child, *a, **k)
+        with mock.patch.object(BH, "rotate", tagged), mock.patch.object(BH, "realize", repair):
+            BH.run(run_config(out, log_level="WARNING", bh_walkers=3, num_cycles=1,
+                              structures_per_cycle=40, bh_moves=moves))
+        return [r['source'].split('_sg')[0] for r in self.records(out) if r['cycle'] == 1]
+
+    def test_a_move_that_often_clashes_keeps_its_weight(self):
+        # One rotation in ten can be built. Drawn again at every failure, the
+        # move would come out ~1 time in 10; its weight says half.
+        calls = iter(range(10 ** 6))
+        got = self.sources(lambda: next(calls) % 10 == 9,
+                           dict(strain=0.0, rotation=1.0, translation=1.0))
+        self.assertGreaterEqual(got.count("hop_rotation"), 11)
+        self.assertGreaterEqual(got.count("hop_translation"), 11)
+
+    def test_a_move_that_never_fits_gives_way_to_another(self):
+        got = self.sources(lambda: False, dict(strain=0.0, rotation=1.0, translation=1.0))
+        self.assertNotIn("hop_rotation", got)
+        self.assertGreaterEqual(got.count("hop_translation"), 38)
 
     def test_a_cold_walk_never_goes_uphill(self):
         out = os.path.join(self.tmp, "bh")

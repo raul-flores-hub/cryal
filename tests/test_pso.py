@@ -26,6 +26,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -155,6 +156,45 @@ def reset_logger():
         h.close()
 
 
+class TestAStepThatDoesNotFit(unittest.TestCase):
+    """Halved until it does: with one full step a try, TMPA-An's swarm never moved."""
+
+    def longest(self, refuse):
+        """longest_step with a repair that refuses the first `refuse` children."""
+        x, y = genome(1), genome(2)
+        # Another cell, so that the child's frame is turned from its parent's.
+        y.cell = y.cell @ (np.eye(3) + [[0.1, 0.2, 0.0], [0.2, -0.1, 0.1], [0.0, 0.1, 0.0]])
+        v = P.pull(x, y, SHAPE)
+        seen = []
+        def realize(child, mol, cfg, standardized=False):
+            seen.append(child)
+            return ("atoms", "") if len(seen) > refuse else (None, "contacts")
+        with mock.patch.object(P, "realize", realize):
+            return x, v, seen, P.longest_step(x, v, MOL, Config())
+
+    def test_a_step_that_fits_is_taken_whole(self):
+        _, v, seen, (atoms, moved, halvings) = self.longest(0)
+        self.assertEqual((atoms, halvings, len(seen)), ("atoms", 0, 1))
+        self.assertAlmostEqual(norms(moved)['strain'], norms(v)['strain'], delta=0.05)
+
+    def test_the_velocity_kept_is_the_one_that_was_used(self):
+        for refuse in (1, 2, 3):
+            with self.subTest(refuse=refuse):
+                x, v, seen, (atoms, moved, halvings) = self.longest(refuse)
+                self.assertEqual((atoms, halvings), ("atoms", refuse))
+                short = {k: a / 2 ** refuse for k, a in v.items()}
+                child, rot = G.standardize_with_rotation(P.step(x, short))
+                self.assertGreater(np.abs(rot - np.eye(3)).max(), 1e-3)
+                np.testing.assert_allclose(seen[-1].cell, child.cell, atol=1e-9)
+                for k, a in P.rotate_velocity(short, rot).items():
+                    np.testing.assert_allclose(moved[k], a, atol=1e-9)
+
+    def test_it_gives_up_below_an_eighth(self):
+        _, _, seen, (atoms, why, _) = self.longest(99)
+        self.assertIsNone(atoms)
+        self.assertEqual((why, len(seen)), ("contacts", 4))
+
+
 class TestRun(unittest.TestCase):
 
     def setUp(self):
@@ -211,6 +251,25 @@ class TestRun(unittest.TestCase):
             rep = json.load(f)
         self.assertEqual(rep['algorithm'], "pso")
         self.assertEqual(rep['config']['particles'], P.swarm_size(cfg))
+
+    def test_a_crowded_swarm_moves_in_shorter_steps(self):
+        out = os.path.join(self.tmp, "pso")
+        cfg = run_config(out, log_level="WARNING", structures_per_cycle=8, num_cycles=1)
+        realize, longest_step, tries = P.realize, P.longest_step, []
+        def one_particle(*a):
+            tries.clear()
+            return longest_step(*a)
+        def crowded(child, *a, **k):        # v and v/2 never fit
+            tries.append(child)
+            return realize(child, *a, **k) if len(tries) > 2 else (None, "contacts")
+        with mock.patch.object(P, "longest_step", one_particle), \
+             mock.patch.object(P, "realize", crowded):
+            P.run(cfg)
+        steps = [r for r in self.records(out) if 'particle' in r]
+        self.assertTrue(steps)
+        for r in steps:
+            turns = np.linalg.norm(P.from_json(r['velocity'])['turns'], axis=1)
+            self.assertLessEqual(np.degrees(turns.max()), cfg.pso_max_turn / 4 + 1e-3)
 
     def test_config(self):
         path = os.path.join(self.tmp, "c.toml")

@@ -41,7 +41,9 @@ Moves are the GA's mutations (cryal/genetic.py), from one parent: strain of
 the cell at constant volume, rotation and translation of some molecules,
 chosen at random by `moves` weight. Children go through the same repair —
 push rigid molecules apart, stretch a cell a molecule meets itself in,
-expand — before they are relaxed like any other candidate.
+expand — before they are relaxed like any other candidate. A child that still
+clashes is drawn again with the same move, so the moves made keep the `moves`
+weights; another move is drawn only when one cannot be built at all.
 
 QR-BH options
 =============
@@ -227,43 +229,31 @@ class BasinHopping(Strategy):
             logger.info(f"Walkers: {len(walkers)} at E in [{min(energies):.4f}, "
                         f"{max(energies):.4f}] eV")
             failed: Dict[str, int] = {}
+            given_up: Dict[str, int] = {}
             for w in walkers:
-                k = quota[w]
                 parent = here[w]
-                made = 0
-                for _ in range(k * MAX_ATTEMPTS):
-                    if made >= k:
-                        break
-                    move = names[rng.choice(len(names), p=p)]
-                    source, group = f'hop_{move}', None
-                    if sym.get(w) is not None:
-                        from . import ga_symmetry as S
-                        if move == "strain":
-                            sc = S.sym_strain(sym[w], cfg.bh_strain_sigma, rng)
-                        elif move == "rotation":
-                            sc = S.sym_rotate(sym[w], cfg.bh_max_rotation, rng)
-                        else:
-                            sc = S.sym_translate(sym[w], cfg.bh_max_translation, rng)
-                        atoms, why = S.realize_symmetric(sc, ctx.mol, cfg)
-                        source, group = f'hop_{move}_sym', sc.space_group
-                        why = f"sym_{why}" if why else why
-                    else:
-                        g = genomes[parent['id']]
-                        if move == "strain":
-                            child = strain(g, cfg.bh_strain_sigma, rng)
-                        elif move == "rotation":
-                            child = rotate(g, cfg.bh_fraction_mutated, cfg.bh_max_rotation, rng)
-                        else:
-                            child = translate(g, cfg.bh_fraction_mutated,
-                                              cfg.bh_max_translation, rng)
-                        atoms, why = realize(child, ctx.mol, cfg)
-                    if atoms is None:
-                        failed[why] = failed.get(why, 0) + 1
-                        continue
-                    out.append({'atoms': atoms, 'space_group': group,
-                                'source': source, 'parents': [parent['id']],
-                                'walker': w})
-                    made += 1
+                for _ in range(quota[w]):
+                    # The move is drawn once and tried until a child of it can
+                    # be built. Drawing it again at every failure would leave
+                    # the walk the moves that clash least, not the `moves`
+                    # weights. Only a move that never fits gives way to
+                    # another, drawn from what is left.
+                    left, weights = list(names), p.copy()
+                    while left:
+                        i = rng.choice(len(left), p=weights / weights.sum())
+                        move = left.pop(i)
+                        weights = np.delete(weights, i)
+                        s = self.trial(move, genomes[parent['id']], sym.get(w), ctx, failed)
+                        if s is not None:
+                            s.update(parents=[parent['id']], walker=w)
+                            out.append(s)
+                            break
+                        given_up[move] = given_up.get(move, 0) + 1
+            if given_up:
+                logger.warning("  basin hopping: "
+                               + ", ".join(f"{m} x{c}" for m, c in given_up.items())
+                               + f" could not be built in {MAX_ATTEMPTS} attempts; "
+                               "another move was tried")
             if failed and len(out) < n:
                 logger.warning(f"  basin hopping: {n - len(out)} trial(s) not made ("
                                + ", ".join(f"{r} x{c}" for r, c in failed.items()) + ")")
@@ -274,6 +264,40 @@ class BasinHopping(Strategy):
             out += generate_structures(cfg.molecule_file, cfg, n - len(out),
                                        suggestions=None, logger=logger)
         return out
+
+    def trial(self, move, g, sym, ctx, failed):
+        """
+        One trial structure made by `move` from genome g (or from the
+        symmetric description `sym`), in at most MAX_ATTEMPTS draws; None if
+        none could be built. `failed` counts why.
+        """
+        cfg, rng = ctx.cfg, ctx.rng
+        for _ in range(MAX_ATTEMPTS):
+            source, group = f'hop_{move}', None
+            if sym is not None:
+                from . import ga_symmetry as S
+                if move == "strain":
+                    sc = S.sym_strain(sym, cfg.bh_strain_sigma, rng)
+                elif move == "rotation":
+                    sc = S.sym_rotate(sym, cfg.bh_max_rotation, rng)
+                else:
+                    sc = S.sym_translate(sym, cfg.bh_max_translation, rng)
+                atoms, why = S.realize_symmetric(sc, ctx.mol, cfg)
+                source, group = f'hop_{move}_sym', sc.space_group
+                why = f"sym_{why}" if why else why
+            else:
+                if move == "strain":
+                    child = strain(g, cfg.bh_strain_sigma, rng)
+                elif move == "rotation":
+                    child = rotate(g, cfg.bh_fraction_mutated, cfg.bh_max_rotation, rng)
+                else:
+                    child = translate(g, cfg.bh_fraction_mutated,
+                                      cfg.bh_max_translation, rng)
+                atoms, why = realize(child, ctx.mol, cfg)
+            if atoms is not None:
+                return {'atoms': atoms, 'space_group': group, 'source': source}
+            failed[why] = failed.get(why, 0) + 1
+        return None
 
     def after_cycle(self, ctx, cycle):
         self.settle(ctx, cycle)

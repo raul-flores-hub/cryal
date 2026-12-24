@@ -55,7 +55,11 @@ For a particle x and a structure y it is pulled toward:
 The parts are clipped every cycle to max_strain, max_shift and max_turn.
 The structure the velocity produces goes through the GA's repair — push
 rigid molecules apart, stretch a cell a molecule meets itself in, expand —
-before it is relaxed.
+before it is relaxed. A step that leaves clashes the repair cannot undo is
+halved, up to MAX_HALVINGS times, until the structure can be built: the more
+a molecule fills its cell the shorter the steps that fit, and with large
+flexible molecules almost no full step does (TMPA-An, 84 atoms: 1 in 40 full
+steps, 32 in 40 at a quarter). The particle keeps the velocity it really had.
 
 State
 =====
@@ -233,6 +237,30 @@ def update(v, p, g, w, c1, c2, rng) -> Dict[str, np.ndarray]:
 # The swarm
 # ---------------------------------------------------------------------------
 
+#: How many times a step that cannot be built is halved: down to 1/8.
+MAX_HALVINGS = 3
+
+
+def longest_step(x: Genome, v: Dict[str, np.ndarray], mol, cfg: Config):
+    """
+    x moved by the longest of v, v/2, v/4... that gives a structure the
+    backend can take: (atoms, velocity in the child's frame, halvings), or
+    (None, why, None) when not even the shortest does.
+    """
+    why = "cell"
+    for h in range(MAX_HALVINGS + 1):
+        u = {k: a / 2 ** h for k, a in v.items()}
+        try:
+            child, rot = standardize_with_rotation(step(x, u))
+        except Exception:                      # a degenerate cell
+            why = "cell"
+            continue
+        atoms, why = realize(child, mol, cfg, standardized=True)
+        if atoms is not None:
+            return atoms, rotate_velocity(u, rot), h
+    return None, why, None
+
+
 def swarm_size(cfg: Config) -> int:
     return cfg.structures_per_cycle - int(round(cfg.pso_random_fraction
                                                 * cfg.structures_per_cycle))
@@ -284,6 +312,7 @@ class ParticleSwarm(Strategy):
         w = inertia(cfg, cycle)
         out: List[Dict] = []
         failed: Dict[str, int] = {}
+        shorter: Dict[int, int] = {}
         if state:
             g_genome = self.genome(gbest)
             logger.info(f"Swarm: {len(state)} particles, inertia {w:.2f}; "
@@ -303,21 +332,22 @@ class ParticleSwarm(Strategy):
             v = update(v, pull(x, pb, self.shape, orient), pull(x, g_genome, self.shape, orient),
                        w, cfg.pso_c1, cfg.pso_c2, rng)
             v = clip(v, cfg.pso_max_strain, cfg.pso_max_shift, cfg.pso_max_turn)
-            try:
-                child, rot_c = standardize_with_rotation(step(x, v))
-            except Exception:
-                failed['cell'] = failed.get('cell', 0) + 1
-                continue
-            atoms, why = realize(child, ctx.mol, cfg, standardized=True)
+            atoms, moved, halvings = longest_step(x, v, ctx.mol, cfg)
             if atoms is None:
-                failed[why] = failed.get(why, 0) + 1
+                failed[moved] = failed.get(moved, 0) + 1
                 continue
+            if halvings:
+                shorter[halvings] = shorter.get(halvings, 0) + 1
             out.append({'atoms': atoms, 'space_group': None, 'source': 'pso',
                         'parents': [current['id']], 'particle': p,
-                        'velocity': to_json(rotate_velocity(v, rot_c))})
+                        'velocity': to_json(moved)})
+        if shorter:
+            logger.info("  PSO: steps shortened to be buildable: "
+                        + ", ".join(f"1/{2 ** h} x{c}" for h, c in sorted(shorter.items())))
         if failed:
             logger.warning("  PSO: " + ", ".join(f"{k} x{c}" for k, c in failed.items())
-                           + " — those particles stay where they are this cycle")
+                           + " — those particles stay where they are this cycle, and "
+                           "random structures take their places")
         if len(out) < n:
             out += generate_structures(cfg.molecule_file, cfg, n - len(out),
                                        suggestions=None, logger=logger)

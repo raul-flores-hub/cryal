@@ -316,7 +316,12 @@ fraction_mutated = 0.5
   walker makes 5 trials per cycle and moves to the best of them; with 50
   walkers each makes one, which is the textbook walk. Fewer walkers explore
   each basin more thoroughly; more walkers explore more basins.
-- Trials that cannot be built are replaced by random structures.
+- **The moves keep their weights.** A trial whose molecules clash beyond repair
+  is drawn again with the same move, up to 50 times; only then is another move
+  tried, and the log says so. With large molecules some moves fit far less
+  often than others (for TMPA-An, 84 atoms: 14 of 40 rotations, 30 of 40
+  strains, all 40 translations).
+- Trials that no move can build are replaced by random structures.
 
 ### 4.6 Particle swarm (`algorithm = "pso"`)
 
@@ -361,6 +366,13 @@ structures, with a small random velocity.
 - Larger `c2` relative to `c1` concentrates the swarm on the best structure
   sooner; larger `c1` keeps particles exploring around their own finds.
 - Lower `max_*` caps make the swarm move in smaller, safer steps.
+- **Steps that do not fit are shortened.** If the molecules clash beyond repair
+  at the end of a step, the whole velocity is halved, down to 1/8, until the
+  structure can be built, and the particle keeps that shorter velocity. Small
+  molecules hardly need it; for TMPA-An (84 atoms, Z = 4) 1 of 40 full steps
+  could be built, and 32 of 40 at a quarter. The log counts the shortened
+  steps. A particle for which not even 1/8 fits stays where it is, and a
+  random structure takes its place in the cycle.
 
 ### 4.7 CMA-ES (`algorithm = "cmaes"`)
 
