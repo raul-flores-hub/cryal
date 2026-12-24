@@ -76,8 +76,21 @@ def rotation_angles(sampling, n, seed=2026):
 
 class TestOrientationConfig(unittest.TestCase):
 
-    def test_default_is_pyxtal(self):
-        self.assertEqual(Config().orientation_sampling, "pyxtal")
+    def test_default_is_uniform(self):
+        self.assertEqual(Config().orientation_sampling, "uniform")
+
+    def test_an_old_input_keeps_the_generator_it_had(self):
+        from cryal.legacy import convert, legacy_to_tables
+        self.assertEqual(legacy_to_tables({"z": "4"})[0]["orientation"], {"sampling": "pyxtal"})
+        # ... and in the file `cryal convert` writes, read back.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        old, new = os.path.join(d, "INPUT.txt"), os.path.join(d, "cryal.toml")
+        with open(old, "w") as f:
+            f.write(f"moleculeFile = {BENZENE}\nZ = 4\n")
+        with open(new, "w") as f:
+            f.write(convert(old))
+        self.assertEqual(load_config(new).orientation_sampling, "pyxtal")
 
     def _load(self, text):
         d = tempfile.mkdtemp()
@@ -90,8 +103,8 @@ class TestOrientationConfig(unittest.TestCase):
         return load_config(p)
 
     def test_toml_key(self):
-        self.assertEqual(self._load('[orientation]\nsampling = "uniform"\n').orientation_sampling, "uniform")
-        self.assertEqual(self._load("").orientation_sampling, "pyxtal")
+        self.assertEqual(self._load('[orientation]\nsampling = "pyxtal"\n').orientation_sampling, "pyxtal")
+        self.assertEqual(self._load("").orientation_sampling, "uniform")
 
     def test_bad_value_is_an_error(self):
         with self.assertRaises(ValueError) as ctx:
@@ -151,12 +164,12 @@ class TestOrientationWiring(unittest.TestCase):
             G.generate_structures(BENZENE, _cfg(14, 2, sampling), 3, suggestions=None, logger=_log())
         return seen
 
-    def test_default_hands_pyxtal_the_file(self):
+    def test_pyxtal_sampling_hands_it_the_file(self):
         seen = self._first_args("pyxtal")
         self.assertTrue(seen)
         self.assertTrue(all(m == os.path.abspath(BENZENE) for m in seen))
 
-    def test_default_draws_nothing_extra(self):
+    def test_pyxtal_sampling_draws_nothing_extra(self):
         """Off, the option takes no number from the seeded generators (PyXtal's own draws are as before)."""
         with mock.patch.object(G, "_uniform_rotation", side_effect=AssertionError("drawn")) as m:
             self._first_args("pyxtal")

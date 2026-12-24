@@ -191,8 +191,9 @@ sampling makes its batch from separate posterior draws already.
 **Blind search.** Keep `monoclinic_beta.distribution = "uniform"` and do not
 set the volume window or the space groups from the known structure; the
 `"triangular"` β distribution exists for informed runs and encodes prior
-knowledge. Do not take `molecule.xyz` from the experimental CIF as it is, or
-set `orientation.sampling = "uniform"`: see [`[orientation]`](#orientation).
+knowledge. Leave `orientation.sampling` at `"uniform"`, so that the orientation
+of the molecule in `molecule.xyz` tells the search nothing: see
+[`[orientation]`](#orientation).
 
 ### 4.2 BACH + GA
 
@@ -939,7 +940,7 @@ log with PyXtal's reason.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `sampling` | string | `"pyxtal"` | how the generator orients the molecules: `"pyxtal"` (as before) or `"uniform"` |
+| `sampling` | string | `"uniform"` | how the generator orients the molecules: `"uniform"`, or `"pyxtal"` for PyXtal's own turns, the only behaviour up to CrYAL 1.1 |
 
 PyXtal does not reorient the molecule: it starts from the orientation the
 molecule has in `molecule.xyz`. For a molecule in a general position it then
@@ -961,8 +962,11 @@ the result is uniform and no longer depends on the file. A molecule on a
 special position keeps the orientations the site allows; its free angle about
 the site axis was uniform already. It applies wherever the generator is used:
 cycle 0, the random half of BACH's cycles, the random search, and the random
-structures of the other algorithms. `"pyxtal"` takes no extra random numbers,
-so a run without the option draws what it drew before.
+structures of the other algorithms. `"pyxtal"` takes no extra random numbers.
+
+`"uniform"` is the default so that a search does not depend on the orientation
+in its input file. `cryal convert` writes `"pyxtal"`, which is what an old input
+meant; write it too to resume a run started before the default changed.
 
 ### `[gp]` — BACH only
 

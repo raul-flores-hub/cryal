@@ -200,8 +200,8 @@ class Config:
     # uniformly and favours the orientation the molecule has in the input file.
     # "uniform" turns the molecule by a uniformly random (Haar) rotation before
     # every PyXtal call, which makes the orientations uniform and independent
-    # of the file. Default "pyxtal": unchanged behaviour and random sequence.
-    orientation_sampling: str = "pyxtal"
+    # of the file. "pyxtal" was the only behaviour until 1.2 (and the article's).
+    orientation_sampling: str = "uniform"
 
     # --- GP ---
     # [gp] enabled = false runs the identical workflow with the surrogate

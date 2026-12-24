@@ -194,7 +194,7 @@ _COMBINED = {"spacegroups", "sgweights", "targetvolumemin", "targetvolumemax",
 
 _SECTION_ORDER = ["general", "backend", "backend.lammps", "backend.ase",
                   "backend.uma", "relaxation", "active_learning",
-                  "space_groups", "volume", "cell", "monoclinic_beta", "gp",
+                  "space_groups", "volume", "cell", "monoclinic_beta", "orientation", "gp",
                   "chpi", "contacts", "seeds", "integrity", "parallel"]
 
 
@@ -289,6 +289,10 @@ def legacy_to_tables(raw: dict) -> Tuple[Dict[str, Dict[str, object]], List[str]
                 put("relaxation", key, value)
         put("relaxation", "max_stress", 0.0)
         put("relaxation", "cell_factor", 0.0)
+
+    # The old generator left the orientations to PyXtal, which leans towards the
+    # one molecule.xyz has; cryal.toml's default draws them uniformly.
+    put("orientation", "sampling", "pyxtal")
 
     # UMA's mode was "default" when left out; cryal.toml's is "single_point".
     if tables.get("backend", {}).get("engine") in ("uma", "fairchem") and \
